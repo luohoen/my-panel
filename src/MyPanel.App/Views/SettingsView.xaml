@@ -1,0 +1,150 @@
+<UserControl x:Class="MyPanel.App.Views.SettingsView" xmlns:loc="clr-namespace:MyPanel.App.Localization"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel Margin="0,0,2,0">
+
+            <TextBlock Text="{loc:Loc '端口与启动'}" Style="{StaticResource StatLabel}" Margin="4,0,0,10" />
+            <Border Style="{StaticResource Card}">
+                <StackPanel>
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="20" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="20" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0">
+                            <Label Content="{loc:Loc 'Nginx 对外 HTTP 端口'}" />
+                            <TextBox Style="{StaticResource ModernTextBox}" Text="{Binding HttpPort, UpdateSourceTrigger=PropertyChanged}" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="2">
+                            <Label Content="{loc:Loc 'PHP FastCGI 起始端口'}" />
+                            <TextBox Style="{StaticResource ModernTextBox}" Text="{Binding PhpCgiBasePort, UpdateSourceTrigger=PropertyChanged}" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="4">
+                            <Label Content="{loc:Loc '应用站点起始端口'}" />
+                            <TextBox Style="{StaticResource ModernTextBox}" Text="{Binding SitePortBase, UpdateSourceTrigger=PropertyChanged}" />
+                        </StackPanel>
+                    </Grid>
+                    <TextBlock Text="{loc:Loc '修改 HTTP 端口会重建并重载所有 Nginx 虚拟主机；已创建站点的应用端口不会自动改动。'}"
+                               Style="{StaticResource Muted}" Margin="0,10,0,0" TextWrapping="Wrap" />
+
+                    <Border Style="{StaticResource Divider}" Margin="0,18,0,16" />
+                    <CheckBox Style="{StaticResource ModernCheckBox}" Content="{loc:Loc '启动面板时自动执行一键启动（全部服务与站点）'}"
+                              IsChecked="{Binding AutoStartServices}" Margin="0,0,0,12" />
+                    <CheckBox Style="{StaticResource ModernCheckBox}"
+                              Content="{loc:Loc '新建或编辑站点时自动写入 hosts（会请求一次管理员授权）'}"
+                              IsChecked="{Binding AutoSyncHosts}" />
+                    <Border Style="{StaticResource SoftCard}" Margin="0,14,0,0" Padding="13,11">
+                        <TextBlock Style="{StaticResource Muted}" TextWrapping="Wrap" LineHeight="19"
+                                   Text="{loc:Loc '窗口关闭或最小化后 MyPanel 会收进系统托盘继续在后台运行，站点与服务不会中断；要彻底退出请右键任务栏托盘里的 MyPanel 图标选择「退出 MyPanel」。'}" />
+                    </Border>
+
+                    <Border Style="{StaticResource Divider}" Margin="0,18,0,16" />
+                    <Label Content="{loc:Loc '更新源（检查更新读取的清单地址）'}" />
+                    <TextBox Style="{StaticResource ModernTextBox}"
+                             Text="{Binding UpdateFeedUrl, UpdateSourceTrigger=PropertyChanged}" />
+                    <TextBlock Style="{StaticResource Muted}" Margin="0,8,0,0" TextWrapping="Wrap"
+                               Text="{loc:Loc '留空则优先使用安装目录下的 update.json，再没有就用官方默认地址；也可以填自己的 http(s) 更新服务。'}" />
+
+                    <Button Style="{StaticResource PrimaryButton}" Content="{loc:Loc '保存设置'}" HorizontalAlignment="Right"
+                            Margin="0,20,0,0" Command="{Binding SaveCommand}" />
+                </StackPanel>
+            </Border>
+
+            <TextBlock Text="{loc:Loc '显示语言'}" Style="{StaticResource StatLabel}" Margin="4,10,0,10" />
+            <Border Style="{StaticResource Card}">
+                <StackPanel>
+                    <TextBlock Style="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,0,0,10"
+                               Text="{loc:Loc '选择界面语言；默认跟随系统（中文系统显示中文，其余显示英文）。切换后立即生效。'}" />
+                    <ComboBox SelectedIndex="{Binding LanguageIndex}" HorizontalAlignment="Left" MinWidth="200">
+                        <ComboBoxItem Content="{loc:Loc '跟随系统'}" />
+                        <ComboBoxItem Content="{loc:Loc '中文'}" />
+                        <ComboBoxItem Content="English" />
+                    </ComboBox>
+                </StackPanel>
+            </Border>
+
+            <TextBlock Text="{loc:Loc 'hosts 域名解析'}" Style="{StaticResource StatLabel}" Margin="4,10,0,10" />
+            <Border Style="{StaticResource Card}">
+                <StackPanel>
+                    <TextBlock Style="{StaticResource Muted}" TextWrapping="Wrap" LineHeight="19"
+                               Text="{loc:Loc '面板只在 hosts 中维护自己的标记块（MyPanel: begin / end），不会改动其它条目。域名指向 127.0.0.1，删除站点时会自动移除。'}" />
+                    <Border Style="{StaticResource SoftCard}" Margin="0,14,0,0">
+                        <TextBlock Text="{Binding HostsMessage}" FontSize="12.5"
+                                   FontFamily="{StaticResource MonoFont}" TextWrapping="Wrap" />
+                    </Border>
+                    <WrapPanel Margin="0,18,0,0">
+                        <Button Style="{StaticResource SecondaryButton}" Content="{loc:Loc '立即同步'}" Command="{Binding SyncHostsCommand}" />
+                        <Button Style="{StaticResource SecondaryButton}" Content="{loc:Loc '打开 hosts 目录'}" Margin="10,0,0,0"
+                                Command="{Binding OpenHostsFolderCommand}" />
+                    </WrapPanel>
+                </StackPanel>
+            </Border>
+
+            <TextBlock Text="{loc:Loc '目录结构'}" Style="{StaticResource StatLabel}" Margin="4,10,0,10" />
+            <Border Style="{StaticResource Card}">
+                <StackPanel>
+                    <TextBlock Text="{loc:Loc '参照 phpstudy 的布局：程序、下载的软件、网站、数据库数据和日志各自独立，升级或删库都不会互相影响。'}"
+                               Style="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,0,0,18" />
+
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="104" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+
+                        <TextBlock Grid.Row="0" Grid.Column="0" Text="{loc:Loc '安装目录'}" Style="{StaticResource Muted}" Margin="0,0,0,12" />
+                        <TextBlock Grid.Row="0" Grid.Column="1" Text="{Binding DataRoot}" FontFamily="{StaticResource MonoFont}"
+                                   FontSize="12" Margin="0,0,0,12" TextTrimming="CharacterEllipsis" />
+
+                        <TextBlock Grid.Row="1" Grid.Column="0" Text="{loc:Loc '程序文件'}" Style="{StaticResource Muted}" Margin="0,0,0,12" />
+                        <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding BinDir}" FontFamily="{StaticResource MonoFont}"
+                                   FontSize="12" Margin="0,0,0,12" TextTrimming="CharacterEllipsis" />
+
+                        <TextBlock Grid.Row="2" Grid.Column="0" Text="{loc:Loc '下载的软件'}" Style="{StaticResource Muted}" Margin="0,0,0,12" />
+                        <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding RuntimeDir}" FontFamily="{StaticResource MonoFont}"
+                                   FontSize="12" Margin="0,0,0,12" TextTrimming="CharacterEllipsis" />
+
+                        <TextBlock Grid.Row="3" Grid.Column="0" Text="{loc:Loc '网站'}" Style="{StaticResource Muted}" Margin="0,0,0,12" />
+                        <TextBlock Grid.Row="3" Grid.Column="1" Text="{Binding WwwDir}" FontFamily="{StaticResource MonoFont}"
+                                   FontSize="12" Margin="0,0,0,12" TextTrimming="CharacterEllipsis" />
+
+                        <TextBlock Grid.Row="4" Grid.Column="0" Text="{loc:Loc '数据库数据'}" Style="{StaticResource Muted}" Margin="0,0,0,12" />
+                        <TextBlock Grid.Row="4" Grid.Column="1" Text="{Binding DbDir}" FontFamily="{StaticResource MonoFont}"
+                                   FontSize="12" Margin="0,0,0,12" TextTrimming="CharacterEllipsis" />
+
+                        <TextBlock Grid.Row="5" Grid.Column="0" Text="{loc:Loc '日志'}" Style="{StaticResource Muted}" />
+                        <TextBlock Grid.Row="5" Grid.Column="1" Text="{Binding LogsDir}" FontFamily="{StaticResource MonoFont}"
+                                   FontSize="12" TextTrimming="CharacterEllipsis" />
+                    </Grid>
+
+                    <WrapPanel Margin="0,22,0,0">
+                        <Button Style="{StaticResource SecondaryButton}" Content="{loc:Loc '打开安装目录'}"
+                                Command="{Binding OpenDataFolderCommand}" />
+                        <Button Style="{StaticResource SecondaryButton}" Content="{loc:Loc '打开网站目录'}" Margin="10,0,0,0"
+                                Command="{Binding OpenPathCommand}" CommandParameter="{Binding WwwDir}" />
+                        <Button Style="{StaticResource SecondaryButton}" Content="{loc:Loc '打开程序目录'}" Margin="10,0,0,0"
+                                Command="{Binding OpenPathCommand}" CommandParameter="{Binding BinDir}" />
+                        <Button Style="{StaticResource SecondaryButton}" Content="{loc:Loc '编辑 panel.json'}" Margin="10,0,0,0"
+                                Command="{Binding OpenConfigCommand}" />
+                        <Button Style="{StaticResource SecondaryButton}" Content="{loc:Loc '切换数据目录'}" Margin="10,0,0,0"
+                                Command="{Binding ChangeRootCommand}" />
+                        <Button Style="{StaticResource SecondaryButton}" Content="{loc:Loc '导出配置'}" Margin="10,0,0,0"
+                                Command="{Binding ExportCommand}" />
+                    </WrapPanel>
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

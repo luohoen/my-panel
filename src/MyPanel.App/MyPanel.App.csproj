@@ -1,0 +1,36 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <ApplicationIcon>Assets\app.ico</ApplicationIcon>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <RootNamespace>MyPanel.App</RootNamespace>
+    <AssemblyName>MyPanel</AssemblyName>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <EnableDefaultApplicationDefinition>true</EnableDefaultApplicationDefinition>
+    <!-- WFO0003：WinForms 分析器要求用 API 设置 DPI，但本项目界面是 WPF，必须在 manifest 里声明 PerMonitorV2 -->
+    <NoWarn>$(NoWarn);WFO0003</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- 避免 WinForms 的隐式 global using 与 WPF 的 Application / UserControl / Color 冲突 -->
+    <Using Remove="System.Windows.Forms" />
+    <Using Remove="System.Drawing" />
+    <Using Include="System.IO" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\MyPanel.Core\MyPanel.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <Resource Include="Assets\donate-alipay.jpg" />
+    <Resource Include="Assets\donate-wechat.png" />
+    <!-- 快捷方式图标从这里取（安装器会复制成带版本号的文件，避免升级后 shell 仍显示旧图标） -->
+    <Content Include="Assets\app.ico" CopyToOutputDirectory="PreserveNewest"
+             CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- 帮助 → 使用说明 打开安装目录里的用户手册（只放使用文档，不放开发文档） -->
+    <None Include="..\..\docs\使用说明.md" Link="使用说明.md" CopyToOutputDirectory="PreserveNewest"
+          CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

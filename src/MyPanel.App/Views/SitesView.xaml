@@ -1,0 +1,348 @@
+<UserControl x:Class="MyPanel.App.Views.SitesView" xmlns:loc="clr-namespace:MyPanel.App.Localization"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <UserControl.Resources>
+        <!-- 顶部概览条：用数据标签代替冗长的说明文案 -->
+        <Style x:Key="StatChip" TargetType="Border">
+            <Setter Property="Background" Value="{StaticResource Surface}" />
+            <Setter Property="BorderBrush" Value="{StaticResource BorderBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="Padding" Value="11,7" />
+            <Setter Property="Margin" Value="0,0,8,0" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+
+        <!-- 行内主操作：蓝色实心胶囊 -->
+        <Style x:Key="RowStartBtn" TargetType="Button" BasedOn="{StaticResource PrimaryButton}">
+            <Setter Property="Height" Value="28" />
+            <Setter Property="Padding" Value="11,0" />
+            <Setter Property="FontSize" Value="12.5" />
+            <Setter Property="MinWidth" Value="0" />
+        </Style>
+
+        <!-- 行内次操作：浅底描边胶囊 -->
+        <Style x:Key="RowLinkBtn" TargetType="Button" BasedOn="{StaticResource SecondaryButton}">
+            <Setter Property="Height" Value="28" />
+            <Setter Property="Padding" Value="9,0" />
+            <Setter Property="FontSize" Value="12.5" />
+            <Setter Property="MinWidth" Value="0" />
+        </Style>
+
+        <!-- 低频操作收成图标按钮，悬停才有底色，整行不再是一排灰字 -->
+        <Style x:Key="IconActionBtn" TargetType="Button">
+            <Setter Property="Width" Value="26" />
+            <Setter Property="Height" Value="26" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="{StaticResource MutedBrush}" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="SnapsToDevicePixels" Value="True" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border CornerRadius="6" Background="{TemplateBinding Background}">
+                            <Path Data="{TemplateBinding Tag}" Width="15" Height="15" Stretch="Uniform"
+                                  Stroke="{TemplateBinding Foreground}" StrokeThickness="1.5"
+                                  StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                                  HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="Background" Value="{StaticResource AccentSoftBrush}" />
+                    <Setter Property="Foreground" Value="{StaticResource AccentBrush}" />
+                </Trigger>
+                <Trigger Property="IsPressed" Value="True">
+                    <Setter Property="Background" Value="{StaticResource PressedBrush}" />
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+
+        <Style x:Key="IconDangerBtn" TargetType="Button" BasedOn="{StaticResource IconActionBtn}">
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="Background" Value="{StaticResource RedSoftBrush}" />
+                    <Setter Property="Foreground" Value="{StaticResource RedBrush}" />
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+
+        <!-- 表格：表头更轻、单元格留白更足 -->
+        <Style x:Key="SitesHeader" TargetType="DataGridColumnHeader" BasedOn="{StaticResource GridHeader}">
+            <Setter Property="Padding" Value="15,13" />
+            <Setter Property="FontSize" Value="11.5" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+        </Style>
+        <Style x:Key="SitesCell" TargetType="DataGridCell" BasedOn="{StaticResource GridCell}">
+            <Setter Property="Padding" Value="14,0" />
+        </Style>
+        <Style x:Key="ActionsCell" TargetType="DataGridCell" BasedOn="{StaticResource GridCell}">
+            <Setter Property="Padding" Value="8,0" />
+        </Style>
+    </UserControl.Resources>
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <!-- ============ 概览条 ============ -->
+        <DockPanel Grid.Row="0" Margin="2,0,2,16" LastChildFill="False">
+            <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
+                <Border Style="{StaticResource StatChip}">
+                    <StackPanel Orientation="Horizontal">
+                        <Ellipse Width="6" Height="6" Fill="{StaticResource AccentBrush}" VerticalAlignment="Center" />
+                        <TextBlock Text="{Binding SiteCountText}" FontSize="12.5" FontWeight="SemiBold"
+                                   Margin="8,0,0,0" VerticalAlignment="Center" />
+                    </StackPanel>
+                </Border>
+                <Border Style="{StaticResource StatChip}">
+                    <StackPanel Orientation="Horizontal">
+                        <Ellipse Width="6" Height="6" Fill="{StaticResource GreenBrush}" VerticalAlignment="Center" />
+                        <TextBlock Text="{Binding RunningCountText}" FontSize="12.5" Margin="8,0,0,0"
+                                   VerticalAlignment="Center" />
+                    </StackPanel>
+                </Border>
+                <Border Style="{StaticResource StatChip}">
+                    <TextBlock Text="{Binding EntryPortText}" FontSize="12.5" Foreground="{StaticResource MutedBrush}"
+                               VerticalAlignment="Center" />
+                </Border>
+            </StackPanel>
+
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                <Button Style="{StaticResource IconActionBtn}" Tag="{StaticResource IconRefresh}"
+                        ToolTip="{loc:Loc '刷新站点状态'}" Command="{Binding RefreshCommand}" />
+            </StackPanel>
+        </DockPanel>
+
+        <!-- ============ 站点表格 ============ -->
+        <!-- 卡片按内容收高，避免站点少时下半屏是一整块空白；空状态也有足够的居中空间 -->
+        <Border Grid.Row="1" Style="{StaticResource Card}" Padding="1" Margin="0"
+                VerticalAlignment="Top" MinHeight="320">
+            <Grid>
+                <DataGrid Style="{StaticResource ModernGrid}"
+                          Background="{StaticResource Surface}"
+                          RowHeight="64"
+                          ColumnHeaderStyle="{StaticResource SitesHeader}"
+                          CellStyle="{StaticResource SitesCell}"
+                          ItemsSource="{Binding Rows}"
+                          SelectedItem="{Binding SelectedRow, Mode=TwoWay}">
+                    <DataGrid.Columns>
+                        <!-- 列头自带「新增」入口：字号与表头文字一致，替代原来右上角的大按钮 -->
+                        <DataGridTemplateColumn Width="190">
+                            <DataGridTemplateColumn.Header>
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                            <Button Command="{Binding DataContext.NewSiteCommand,
+                                                RelativeSource={RelativeSource AncestorType={x:Type DataGrid}}}"
+                                            ToolTip="{loc:Loc '新增站点'}" Cursor="Hand" Focusable="False"
+                                            Margin="0,0,0,-1">
+                                        <Button.Template>
+                                            <ControlTemplate TargetType="Button">
+                                                <Border x:Name="bd" CornerRadius="5" Background="Transparent" Padding="3,0">
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <Path Data="{StaticResource IconPlus}" Width="10" Height="10"
+                                                              Stretch="Uniform" Stroke="#3B82F6" StrokeThickness="1.8"
+                                                              StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                                              VerticalAlignment="Center" />
+                                                        <TextBlock Text="{loc:Loc '新增'}" FontSize="11.5" FontWeight="SemiBold"
+                                                                   Foreground="#3B82F6" Margin="3,0,0,0"
+                                                                   VerticalAlignment="Center" />
+                                                    </StackPanel>
+                                                </Border>
+                                                <ControlTemplate.Triggers>
+                                                    <Trigger SourceName="bd" Property="IsMouseOver" Value="True">
+                                                        <Setter TargetName="bd" Property="Background"
+                                                                Value="{StaticResource AccentSoftBrush}" />
+                                                    </Trigger>
+                                                </ControlTemplate.Triggers>
+                                            </ControlTemplate>
+                                        </Button.Template>
+                                    </Button>
+                                    <TextBlock Text="{loc:Loc '站点'}" Margin="5,0,0,0" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </DataGridTemplateColumn.Header>
+                            <DataGridTemplateColumn.CellTemplate>
+                                <DataTemplate>
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Border Width="36" Height="36" CornerRadius="10"
+                                                Background="{Binding Kind, Converter={StaticResource KindSoftBrush}}"
+                                                ToolTip="{Binding KindName}">
+                                            <TextBlock Text="{Binding KindShort}" FontSize="11" FontWeight="Bold"
+                                                       Foreground="{Binding Kind, Converter={StaticResource KindBrush}}"
+                                                       HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                        </Border>
+                                        <StackPanel Margin="11,0,0,0" VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="13.5" />
+                                            <TextBlock Text="{Binding RootPath}" Style="{StaticResource Muted}"
+                                                       FontSize="11" TextTrimming="CharacterEllipsis" MaxWidth="110"
+                                                       Margin="0,3,0,0" ToolTip="{Binding RootPath}" />
+                                        </StackPanel>
+                                    </StackPanel>
+                                </DataTemplate>
+                            </DataGridTemplateColumn.CellTemplate>
+                        </DataGridTemplateColumn>
+
+                        <DataGridTemplateColumn Header="{loc:Loc '类型'}" Width="90">
+                            <DataGridTemplateColumn.CellTemplate>
+                                <DataTemplate>
+                                    <Border Style="{StaticResource Badge}" CornerRadius="7" Padding="8,4"
+                                            Background="{Binding Kind, Converter={StaticResource KindSoftBrush}}">
+                                        <TextBlock Text="{Binding KindName}" FontSize="11.5"
+                                                   Foreground="{Binding Kind, Converter={StaticResource KindBrush}}" />
+                                    </Border>
+                                </DataTemplate>
+                            </DataGridTemplateColumn.CellTemplate>
+                        </DataGridTemplateColumn>
+
+                        <DataGridTemplateColumn Header="{loc:Loc '绑定域名'}" Width="*" MinWidth="140">
+                            <DataGridTemplateColumn.CellTemplate>
+                                <DataTemplate>
+                                    <TextBlock Text="{Binding Domains}" FontSize="12.5"
+                                               TextTrimming="CharacterEllipsis" ToolTip="{Binding Domains}"
+                                               VerticalAlignment="Center" />
+                                </DataTemplate>
+                            </DataGridTemplateColumn.CellTemplate>
+                        </DataGridTemplateColumn>
+
+                        <!-- 显示浏览器真正访问的统一入口端口，与「打开」按钮一致 -->
+                        <DataGridTemplateColumn Header="{loc:Loc '访问端口'}" Width="88">
+                            <DataGridTemplateColumn.CellTemplate>
+                                <DataTemplate>
+                                    <Border Background="Transparent" ToolTip="{Binding PortTooltip}"
+                                            HorizontalAlignment="Left">
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                            <TextBlock Text=":" FontSize="11.5" Foreground="{StaticResource MutedBrush}" />
+                                            <TextBlock Text="{Binding AccessPortText}" FontSize="12.5"
+                                                       FontWeight="SemiBold" />
+                                        </StackPanel>
+                                    </Border>
+                                </DataTemplate>
+                            </DataGridTemplateColumn.CellTemplate>
+                        </DataGridTemplateColumn>
+
+                        <DataGridTemplateColumn Header="{loc:Loc '运行时'}" Width="128">
+                            <DataGridTemplateColumn.CellTemplate>
+                                <DataTemplate>
+                                    <TextBlock Text="{Binding RuntimeText}" FontSize="12.5"
+                                               TextTrimming="CharacterEllipsis" ToolTip="{Binding RuntimeText}"
+                                               VerticalAlignment="Center" />
+                                </DataTemplate>
+                            </DataGridTemplateColumn.CellTemplate>
+                        </DataGridTemplateColumn>
+
+                        <DataGridTemplateColumn Header="{loc:Loc '状态'}" Width="104">
+                            <DataGridTemplateColumn.CellTemplate>
+                                <DataTemplate>
+                                    <Border Style="{StaticResource Badge}" CornerRadius="7" Padding="9,4"
+                                            Background="{Binding State, Converter={StaticResource StateSoftBrush}}">
+                                        <StackPanel Orientation="Horizontal">
+                                            <!-- 常态是状态圆点；只有本行启停时才换成会转的小圆环 -->
+                                            <Grid Width="10" Height="10" Margin="0,0,5,0" VerticalAlignment="Center">
+                                                <Ellipse x:Name="stateDot" Width="6" Height="6"
+                                                         HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                         Fill="{Binding State, Converter={StaticResource StateBrush}}" />
+                                                <Grid x:Name="busyRing" Visibility="Collapsed">
+                                                    <Ellipse Width="10" Height="10"
+                                                             Stroke="{StaticResource AccentSoftBrush}" StrokeThickness="2" />
+                                                    <Path Width="10" Height="10" Stretch="None"
+                                                          Data="M 5,0.5 A 4.5,4.5 0 0 1 9.5,5"
+                                                          Stroke="{StaticResource AccentBrush}" StrokeThickness="2"
+                                                          StrokeStartLineCap="Round">
+                                                        <Path.RenderTransform>
+                                                            <RotateTransform x:Name="busySpin" CenterX="5" CenterY="5" />
+                                                        </Path.RenderTransform>
+                                                    </Path>
+                                                </Grid>
+                                            </Grid>
+                                            <TextBlock Text="{Binding State, Converter={StaticResource StateText}}"
+                                                       FontSize="11.5"
+                                                       Foreground="{Binding State, Converter={StaticResource StateBrush}}" />
+                                        </StackPanel>
+                                    </Border>
+                                    <DataTemplate.Triggers>
+                                        <DataTrigger Binding="{Binding IsToggling}" Value="True">
+                                            <Setter TargetName="stateDot" Property="Visibility" Value="Collapsed" />
+                                            <Setter TargetName="busyRing" Property="Visibility" Value="Visible" />
+                                            <DataTrigger.EnterActions>
+                                                <BeginStoryboard x:Name="spinSite">
+                                                    <Storyboard RepeatBehavior="Forever">
+                                                        <DoubleAnimation Storyboard.TargetName="busySpin"
+                                                                         Storyboard.TargetProperty="Angle"
+                                                                         From="0" To="360" Duration="0:0:0.9" />
+                                                    </Storyboard>
+                                                </BeginStoryboard>
+                                            </DataTrigger.EnterActions>
+                                            <DataTrigger.ExitActions>
+                                                <StopStoryboard BeginStoryboardName="spinSite" />
+                                            </DataTrigger.ExitActions>
+                                        </DataTrigger>
+                                    </DataTemplate.Triggers>
+                                </DataTemplate>
+                            </DataGridTemplateColumn.CellTemplate>
+                        </DataGridTemplateColumn>
+
+                        <DataGridTemplateColumn Header="{loc:Loc '操作'}" Width="312" CellStyle="{StaticResource ActionsCell}">
+                            <DataGridTemplateColumn.CellTemplate>
+                                <DataTemplate>
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Button Style="{StaticResource RowStartBtn}" Content="{Binding ActionText}"
+                                                ToolTip="{loc:Loc '启动 / 停止站点'}"
+                                                IsEnabled="{Binding CanToggle}"
+                                                Command="{Binding DataContext.ToggleCommand, RelativeSource={RelativeSource AncestorType={x:Type DataGrid}}}"
+                                                CommandParameter="{Binding}" />
+                                        <Button Style="{StaticResource RowLinkBtn}" Content="{loc:Loc '打开'}" Margin="4,0,0,0"
+                                                ToolTip="{Binding AccessUrl}"
+                                                Command="{Binding DataContext.OpenCommand, RelativeSource={RelativeSource AncestorType={x:Type DataGrid}}}"
+                                                CommandParameter="{Binding}" />
+                                        <Button Style="{StaticResource RowLinkBtn}" Content="VS Code" Margin="4,0,0,0"
+                                                ToolTip="{loc:Loc '用 VS Code 打开站点目录'}"
+                                                Visibility="{Binding DataContext.HasVsCode, RelativeSource={RelativeSource AncestorType={x:Type DataGrid}}, Converter={StaticResource BoolVisible}}"
+                                                Command="{Binding DataContext.OpenVsCodeCommand, RelativeSource={RelativeSource AncestorType={x:Type DataGrid}}}"
+                                                CommandParameter="{Binding}" />
+                                        <Button Style="{StaticResource IconActionBtn}" Tag="{StaticResource IconEdit}"
+                                                ToolTip="{loc:Loc '编辑站点'}" Margin="4,0,0,0"
+                                                Command="{Binding DataContext.EditCommand, RelativeSource={RelativeSource AncestorType={x:Type DataGrid}}}"
+                                                CommandParameter="{Binding}" />
+                                        <Button Style="{StaticResource IconActionBtn}" Tag="{StaticResource IconFolder}"
+                                                ToolTip="{loc:Loc '打开站点目录'}" Margin="2,0,0,0"
+                                                Command="{Binding DataContext.BrowseCommand, RelativeSource={RelativeSource AncestorType={x:Type DataGrid}}}"
+                                                CommandParameter="{Binding}" />
+                                        <Button Style="{StaticResource IconActionBtn}" Tag="{StaticResource IconDocument}"
+                                                ToolTip="{loc:Loc '查看站点日志'}" Margin="2,0,0,0"
+                                                Command="{Binding DataContext.LogCommand, RelativeSource={RelativeSource AncestorType={x:Type DataGrid}}}"
+                                                CommandParameter="{Binding}" />
+                                        <Button Style="{StaticResource IconDangerBtn}" Tag="{StaticResource IconTrash}"
+                                                ToolTip="{loc:Loc '删除站点（保留项目文件）'}" Margin="2,0,0,0"
+                                                Command="{Binding DataContext.DeleteCommand, RelativeSource={RelativeSource AncestorType={x:Type DataGrid}}}"
+                                                CommandParameter="{Binding}" />
+                                    </StackPanel>
+                                </DataTemplate>
+                            </DataGridTemplateColumn.CellTemplate>
+                        </DataGridTemplateColumn>
+                    </DataGrid.Columns>
+                </DataGrid>
+
+                <!-- 空状态 -->
+                <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center"
+                            Visibility="{Binding HasNoSites, Converter={StaticResource BoolVisible}}">
+                    <Border Width="64" Height="64" CornerRadius="18" Background="{StaticResource AccentSoftBrush}"
+                            HorizontalAlignment="Center">
+                        <Path Data="{StaticResource IconGlobe}" Stretch="Uniform" Width="28" Height="28"
+                              Stroke="{StaticResource AccentBrush}" StrokeThickness="1.5"
+                              StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+                    </Border>
+                    <TextBlock Text="{loc:Loc '还没有站点'}" Style="{StaticResource SectionTitle}" FontSize="16"
+                               HorizontalAlignment="Center" Margin="0,16,0,0" />
+                    <TextBlock Text="{loc:Loc '新建站点会自动生成示例项目与 Nginx 虚拟主机'}"
+                               Style="{StaticResource Muted}" Margin="0,6,0,18" HorizontalAlignment="Center" />
+                    <Button Style="{StaticResource PrimaryButton}" Content="{loc:Loc '新建第一个站点'}"
+                            HorizontalAlignment="Center" Command="{Binding NewSiteCommand}" />
+                </StackPanel>
+            </Grid>
+        </Border>
+    </Grid>
+</UserControl>

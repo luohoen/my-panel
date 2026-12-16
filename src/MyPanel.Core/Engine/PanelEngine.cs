@@ -1,0 +1,1256 @@
+using System.Diagnostics;
+using System.Text;
+using MyPanel.Core.Infrastructure;
+using MyPanel.Core.Models;
+using MyPanel.Localization;
+
+namespace MyPanel.Core.Engine;
+
+/// <summary>
+/// 面板总控：站点 / 服务 / 进程的编排中心。
+/// UI 只与此类交互，所有子进程都通过 ManagedProcess 托管。
+/// </summary>
+public sealed class PanelEngine
+{
+    private readonly object _gate = new();
+    private readonly Dictionary<string, ManagedProcess> _processes = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, int> _ports = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, RunState> _snapshot = new(StringComparer.OrdinalIgnoreCase);
+
+    public PanelPaths Paths { get; }
+    public PanelConfig Config { get; }
+    public ConfigStore Store { get; }
+    public RuntimeManager Runtimes { get; }
+    public DownloadCenter Downloads { get; }
+    public NginxConfigWriter NginxConf { get; }
+    public PhpExtensionManager PhpExtensions { get; }
+    public UpdateService Updates { get; }
+
+    public string? LastError { get; private set; }
+
+    /// <summary>最近一次 hosts 同步结果（成功/失败提示），供 UI 展示。</summary>
+    public string LastHostsMessage { get; private set; } = "";
+
+    /// <summary>最近一次更新后的用户包同步结果（PHP 扩展 / pip / npm / Rust），供更新完成弹窗展示。</summary>
+    public string LastPackageSyncMessage { get; private set; } = "";
+
+    public event Action? Changed;
+
+    private PanelEngine(PanelPaths paths, ConfigStore store, PanelConfig config)
+    {
+        Paths = paths;
+        Store = store;
+        Config = config;
+        Runtimes = new RuntimeManager(paths, config, Save);
+        Downloads = new DownloadCenter(this, paths);
+        NginxConf = new NginxConfigWriter(paths, config);
+        PhpExtensions = new PhpExtensionManager(paths);
+        Updates = new UpdateService(paths, () => config.UpdateFeedUrl);
+    }
+
+    public static PanelEngine Create()
+    {
+        var paths = PanelPaths.Discover();
+        // 先接好日志，Ensure() 里的目录自愈/清理记录才能落盘
+        PanelLog.Configure(paths.LogsDir);
+        paths.Ensure();
+        // 安装版首次运行：把旧版写在用户目录的数据搬到安装目录
+        PanelPaths.MigrateLegacy(paths);
+        var store = new ConfigStore(paths);
+        var config = store.Load();
+        var engine = new PanelEngine(paths, store, config);
+        // 老版本把「随面板启动」默认设成 false，启动后只拉起勾了自启的站点（顺带一个 Nginx），
+        // 而用户要的是「打开程序就等价于一键启动」。升级时只自动打开这一次，
+        // 之后用户在设置里关掉也不会被翻回来。
+        if (!config.AutoStartMigrated)
+        {
+            config.AutoStartMigrated = true;
+            config.AutoStartServices = true;
+            PanelLog.Info("Auto-start on panel launch enabled (can be disabled in Settings)");
+            store.Save(config);
+        }
+        // 旧配置里所有 PHP 站点可能都挂着同一个（默认版本的）CGI 端口，
+        // 启动时按各自绑定的版本重算一次，无需用户手工改 panel.json
+        var migrated = engine.NormalizePhpPorts();
+        migrated |= engine.NormalizeSitePorts();
+        migrated |= engine.NormalizeSiteAccessPorts();
+        if (migrated) store.Save(config);
+        // 首次运行先落盘一份默认配置，方便用户直接查看 / 编辑 panel.json
+        if (!File.Exists(paths.ConfigFile)) store.Save(config);
+        Scaffold.EnsureDefaultSite(paths);
+        engine.NginxConf.GenerateAll();
+        // 首次运行/升级后核对一次 hosts，保证内置示例站点也能直接用域名访问
+        engine.SyncHostsQuiet();
+        PanelLog.Info($"MyPanel started; data folder: {paths.Root}");
+        return engine;
+    }
+
+    public void Save()
+    {
+        Store.Save(Config);
+        Changed?.Invoke();
+    }
+
+    public void RegenerateNginx(bool reload = true)
+    {
+        NginxConf.GenerateAll();
+        if (reload) _ = ReloadNginxAsync();
+        Changed?.Invoke();
+    }
+
+    // ---------- 键与状态 ----------
+    public static string SvcKey(ServiceKind kind) => "svc-" + kind.ToString().ToLowerInvariant();
+    public static string SiteKey(SiteDefinition site) => "site-" + site.Id;
+    public static string PhpKey(string version) => "phpcgi-" + PanelPaths.Sanitize(version);
+
+    private ManagedProcess GetOrCreate(string key, string title)
+    {
+        lock (_gate)
+        {
+            if (!_processes.TryGetValue(key, out var p))
+            {
+                p = new ManagedProcess(key, title);
+                p.Changed += _ => Changed?.Invoke();
+                _processes[key] = p;
+            }
+            return p;
+        }
+    }
+
+    public RunState GetState(string key)
+    {
+        lock (_gate) return _snapshot.TryGetValue(key, out var s) ? s : RunState.Stopped;
+    }
+
+    public RunState ServiceState(ServiceKind kind) => GetState(SvcKey(kind));
+
+    public RunState SiteState(SiteDefinition site)
+    {
+        if (!site.Enabled) return RunState.Stopped;
+        if (site.Kind == SiteKind.Static) return GetState(SvcKey(ServiceKind.Nginx));
+        return GetState(SiteKey(site));
+    }
+
+    public string LogPath(string key)
+    {
+        lock (_gate)
+            return _processes.TryGetValue(key, out var p) && p.LogFile.Length > 0
+                ? p.LogFile
+                : Paths.LogFile(key);
+    }
+
+    public async Task RefreshAsync(CancellationToken ct = default)
+    {
+        var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        lock (_gate)
+        {
+            foreach (var k in _snapshot.Keys) keys.Add(k);
+            foreach (var k in _processes.Keys) keys.Add(k);
+        }
+        foreach (var s in Config.Sites) keys.Add(SiteKey(s));
+        foreach (ServiceKind k in Enum.GetValues<ServiceKind>()) keys.Add(SvcKey(k));
+
+        var probes = new List<Task<(string Key, RunState State)>>();
+        foreach (var key in keys)
+        {
+            ManagedProcess? p;
+            int port;
+            lock (_gate)
+            {
+                _processes.TryGetValue(key, out p);
+                _ports.TryGetValue(key, out port);
+            }
+            if (p is { State: RunState.Failed })
+            {
+                probes.Add(Task.FromResult((key, RunState.Failed)));
+                continue;
+            }
+            if (p is { State: RunState.Starting }) { probes.Add(Task.FromResult((key, RunState.Starting))); continue; }
+            if (p is { State: RunState.Stopping }) { probes.Add(Task.FromResult((key, RunState.Stopping))); continue; }
+            if (key.StartsWith("site-", StringComparison.Ordinal))
+            {
+                var site = Config.Sites.FirstOrDefault(s => SiteKey(s) == key);
+                if (site is null || !site.Enabled || site.Kind == SiteKind.Static)
+                {
+                    probes.Add(Task.FromResult((key, RunState.Stopped)));
+                    continue;
+                }
+                if (site.Kind == SiteKind.Php)
+                {
+                    // 同版本站点共用一个 php-cgi：直接看托管进程状态，
+                    // 不再靠端口探测（端口被别的 CGI 占用时会误判成「已启动」）
+                    var cgi = GetProcess(PhpKey(EffectivePhpVersion(site)));
+                    probes.Add(Task.FromResult((key,
+                        cgi?.State == RunState.Starting ? RunState.Starting :
+                        cgi?.State == RunState.Stopping ? RunState.Stopping :
+                        cgi is { IsAlive: true } ? RunState.Running : RunState.Stopped)));
+                    continue;
+                }
+                if (port == 0) port = site.ListenPort;
+            }
+            // 服务进程可能不是本面板拉起的（上次退出后 nginx 残留、用户手工启动 redis/mysql）：
+            // 只要对应运行时装着且它的端口在监听，就应该显示「运行中」而不是「未启动」。
+            if (port == 0 && key.StartsWith("svc-", StringComparison.Ordinal) &&
+                Enum.TryParse<ServiceKind>(key[4..], true, out var svcKind))
+            {
+                var runtime = ServiceCatalog.RuntimeOf(svcKind);
+                if (runtime is not null && Runtimes.ResolveExecutable(runtime.Value) is not null)
+                    port = Config.Service(svcKind).Port;
+            }
+            if (p is { IsAlive: true }) { probes.Add(Task.FromResult((key, RunState.Running))); continue; }
+            if (port > 0)
+                probes.Add(Probe(key, port, ct));
+            else
+                probes.Add(Task.FromResult((key, RunState.Stopped)));
+        }
+
+        var results = await Task.WhenAll(probes).ConfigureAwait(false);
+        lock (_gate)
+        {
+            foreach (var (key, state) in results) _snapshot[key] = state;
+            // 静态站点跟随 nginx
+            var nginxKey = SvcKey(ServiceKind.Nginx);
+            var nginxState = _snapshot.TryGetValue(nginxKey, out var ns) ? ns : RunState.Stopped;
+            foreach (var s in Config.Sites.Where(x => x.Kind == SiteKind.Static && x.Enabled))
+                _snapshot[SiteKey(s)] = nginxState;
+        }
+        Changed?.Invoke();
+    }
+
+    private static async Task<(string, RunState)> Probe(string key, int port, CancellationToken ct) =>
+        (key, await PortProbe.IsOpenAsync(port, 150, ct).ConfigureAwait(false) ? RunState.Running : RunState.Stopped);
+
+    // ---------- 站点管理 ----------
+    public int NextSitePort()
+    {
+        var used = Config.Sites.Select(s => s.ListenPort).ToHashSet();
+        var port = Config.SitePortBase;
+        while (used.Contains(port) || !PortProbe.IsFree(port)) port++;
+        return port;
+    }
+
+    public static int PhpCgiPortFor(PanelConfig cfg, string version)
+    {
+        var hash = version.Aggregate(17, (acc, c) => unchecked(acc * 31 + c));
+        return cfg.PhpCgiBasePort + Math.Abs(hash % 180);
+    }
+
+    /// <summary>
+    /// 站点绑定的 PHP 版本必须精确解析到已安装的实例。以前直接调用 Resolve()，
+    /// 找不到时它会自动退回「版本号最大」的默认实例，并且 StartPhpSiteAsync 还把
+    /// site.RuntimeVersion 覆盖成那个默认版本——这正是「每个站点设了不同 PHP 版本，
+    /// 访问时却都跑默认版本」的根因之一。这里找不到就保留原值，启动时会明确报错。
+    /// </summary>
+    public string EffectivePhpVersion(SiteDefinition site) => EffectiveVersion(site);
+
+    /// <summary>站点类型 → 运行时类型；静态站点没有运行时。</summary>
+    public static RuntimeKind? RuntimeKindOf(SiteDefinition site) => site.Kind switch
+    {
+        SiteKind.Php => RuntimeKind.Php,
+        SiteKind.Python => RuntimeKind.Python,
+        SiteKind.NodeJs => RuntimeKind.NodeJs,
+        SiteKind.Go => RuntimeKind.Go,
+        SiteKind.Java => RuntimeKind.Java,
+        _ => null
+    };
+
+    /// <summary>
+    /// 拿站点真正绑定的运行时版本。绑定了未安装的版本时保留原值（启动时会明确报错），
+    /// 绝不悄悄换成「版本最大」的默认实例——这正是多个站点不同版本却都跑第一个版本的原因之一。
+    /// 所有语言（PHP / Python / Node.js / Go / Java）走同一套规则。
+    /// </summary>
+    public string EffectiveVersion(SiteDefinition site)
+    {
+        var kind = RuntimeKindOf(site) ?? RuntimeKind.Php;
+        var requested = site.RuntimeVersion?.Trim() ?? "";
+        if (requested.Length == 0)
+            return Runtimes.Resolve(kind)?.Version ?? "default";
+        var exact = Runtimes.Installed.FirstOrDefault(r =>
+            r.Kind == kind &&
+            r.Version.Equals(requested, StringComparison.OrdinalIgnoreCase) &&
+            File.Exists(r.ExecutablePath));
+        return exact?.Version ?? requested;
+    }
+
+    /// <summary>按站点精确解析运行时实例；未安装绑定版本时返回 null，不回退默认。</summary>
+    public RuntimeInstance? ResolveSiteRuntime(SiteDefinition site)
+    {
+        var kind = RuntimeKindOf(site) ?? RuntimeKind.Php;
+        var requested = site.RuntimeVersion?.Trim() ?? "";
+        if (requested.Length == 0) return Runtimes.Resolve(kind);
+        return Runtimes.Installed.FirstOrDefault(r =>
+            r.Kind == kind &&
+            r.Version.Equals(requested, StringComparison.OrdinalIgnoreCase) &&
+            File.Exists(r.ExecutablePath));
+    }
+
+    /// <summary>
+    /// 每个非静态站点必须有自己独立的应用端口。旧配置里两个站点可能都停在 10001，
+    /// 谁先启动谁占住端口，后一个的 WaitForPort 会误判成功，Nginx 也把两个站点都代理到
+    /// 同一进程——看起来就是「所有站点都跑第一个站点的版本」。
+    /// </summary>
+    public bool NormalizeSitePorts()
+    {
+        var busy = new HashSet<int> { Config.HttpPort, Config.SitePortBase, Config.PhpCgiBasePort };
+        foreach (var service in Config.Services) if (service.Port > 0) busy.Add(service.Port);
+        foreach (var s in Config.Sites)
+        {
+            if (s.PhpCgiPort > 0) busy.Add(s.PhpCgiPort);
+            if (s.AccessPort > 0) busy.Add(s.AccessPort);
+        }
+
+        var changed = false;
+        foreach (var site in Config.Sites.Where(s => s.Kind != SiteKind.Static))
+        {
+            if (site.ListenPort <= 0 || busy.Contains(site.ListenPort))
+            {
+                var port = Config.SitePortBase + 1;
+                while (busy.Contains(port) || !PortProbe.IsFree(port)) port++;
+                site.ListenPort = port;
+                changed = true;
+                lock (_gate) _ports.Remove(SiteKey(site));
+            }
+            busy.Add(site.ListenPort);
+        }
+        if (changed) PanelLog.Info("Assigned dedicated app ports to each site to avoid sharing one process");
+        return changed;
+    }
+
+    /// <summary>
+    /// 多个站点共用同一个域名时，Nginx 按 server_name 只会把请求交给第一个 server
+    /// （重复的 server_name 还会被忽略）。给这些站点各开一个独立访问端口，
+    /// vhost 额外 listen 该端口，面板「打开」就直达对应站点，不会串到第一个站点。
+    /// </summary>
+    public bool NormalizeSiteAccessPorts()
+    {
+        var enabled = Config.Sites.Where(s => s.Enabled).ToList();
+        var duplicates = enabled
+            .SelectMany(s => s.DomainList.Select(d => (Site: s, Domain: d.Trim().ToLowerInvariant())))
+            .GroupBy(x => x.Domain)
+            .Where(g => g.Select(x => x.Site.Id).Distinct().Count() > 1)
+            .SelectMany(g => g.Select(x => x.Site.Id))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var busy = new HashSet<int> { Config.HttpPort, Config.SitePortBase, Config.PhpCgiBasePort };
+        foreach (var service in Config.Services) if (service.Port > 0) busy.Add(service.Port);
+        foreach (var site in Config.Sites)
+        {
+            if (site.ListenPort > 0) busy.Add(site.ListenPort);
+            if (site.PhpCgiPort > 0) busy.Add(site.PhpCgiPort);
+        }
+
+        var changed = false;
+        var next = 0;
+        var assigned = new List<string>();
+        foreach (var site in enabled)
+        {
+            if (!duplicates.Contains(site.Id))
+            {
+                if (site.AccessPort != 0) { site.AccessPort = 0; changed = true; }
+                continue;
+            }
+            if (site.AccessPort > 0 && !busy.Contains(site.AccessPort))
+            {
+                busy.Add(site.AccessPort);
+                assigned.Add($"{site.Name} → {site.AccessPort}");
+                continue;
+            }
+            var port = Config.HttpPort + 20000 + (++next);
+            while (busy.Contains(port) || !PortProbe.IsFree(port)) port++;
+            site.AccessPort = port;
+            busy.Add(port);
+            changed = true;
+            assigned.Add($"{site.Name} → {port}");
+        }
+        if (changed)
+            PanelLog.Info("Duplicate site domains detected; assigned dedicated access ports: " + string.Join(", ", assigned));
+        return changed;
+    }
+
+    /// <summary>
+    /// 每个 PHP 版本固定占用一个独立的 FastCGI 端口，站点只按版本共享 CGI 进程。
+    /// 编辑站点换版本 / 改 PHP 端口基准 / 老配置升级都会重算一次，保证不同版本绝不会
+    /// 落到同一个端口上（旧实现只在新建站点时算一次，之后换版本端口纹丝不动，
+    /// 于是所有站点的 vhost 都 fastcgi_pass 到默认版本的那个 CGI）。
+    /// </summary>
+    public bool NormalizePhpPorts()
+    {
+        var phpSites = Config.Sites.Where(s => s.Kind == SiteKind.Php).ToList();
+        if (phpSites.Count == 0) return false;
+
+        var versions = phpSites.Select(EffectivePhpVersion)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(v => v, StringComparer.OrdinalIgnoreCase).ToList();
+
+        var busy = new HashSet<int> { Config.HttpPort, Config.SitePortBase, Config.PhpCgiBasePort };
+        foreach (var service in Config.Services) if (service.Port > 0) busy.Add(service.Port);
+        foreach (var site in Config.Sites) if (site.ListenPort > 0) busy.Add(site.ListenPort);
+
+        var map = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (var version in versions)
+        {
+            var port = PhpCgiPortFor(Config, version);
+            while (busy.Contains(port)) port++;
+            busy.Add(port);
+            map[version] = port;
+        }
+
+        var changed = false;
+        foreach (var site in phpSites)
+        {
+            var port = map[EffectivePhpVersion(site)];
+            if (site.PhpCgiPort == port) continue;
+            site.PhpCgiPort = port;
+            changed = true;
+            // 端口变了，之前按旧端口缓存的进程状态不能再用来探测这一行
+            lock (_gate) _ports.Remove(SiteKey(site));
+        }
+        if (changed)
+        {
+            PanelLog.Info("Assigned dedicated FastCGI ports per PHP version: " +
+                          string.Join(", ", map.Select(kv => $"{kv.Key} → {kv.Value}")));
+        }
+        return changed;
+    }
+
+    public void AddSite(SiteDefinition site, bool createSample = true)
+    {
+        site.Id = string.IsNullOrWhiteSpace(site.Id) ? Guid.NewGuid().ToString("N")[..8] : site.Id;
+        if (string.IsNullOrWhiteSpace(site.RootPath))
+            site.RootPath = Scaffold.DefaultRoot(Paths, site.Name);
+        if (site.ListenPort <= 0) site.ListenPort = NextSitePort();
+        if (site.Kind == SiteKind.Php)
+        {
+            var version = string.IsNullOrWhiteSpace(site.RuntimeVersion)
+                ? Runtimes.Resolve(RuntimeKind.Php)?.Version ?? "default"
+                : site.RuntimeVersion;
+            site.RuntimeVersion = version;
+            site.PhpCgiPort = PhpCgiPortFor(Config, version);  // 下面 NormalizePhpPorts 会统一去冲突
+        }
+        if (site.Kind != SiteKind.Static && string.IsNullOrWhiteSpace(site.EntryPoint))
+            site.EntryPoint = Scaffold.DefaultEntry(site.Kind);
+        if (string.IsNullOrWhiteSpace(site.StartCommand))
+            site.StartCommand = Scaffold.DefaultCommand(site.Kind);
+
+        Directory.CreateDirectory(site.RootPath);
+        if (createSample) Scaffold.CreateSample(site);
+        Config.Sites.Add(site);
+        NormalizePhpPorts();
+        NormalizeSitePorts();
+        NormalizeSiteAccessPorts();
+        Save();
+        RegenerateNginx();
+        SyncHosts();
+        PanelLog.Info($"Created site: {site.Name} ({KindText.SiteEnglish(site.Kind)}) -> {site.RootPath}");
+    }
+
+    /// <summary>
+    /// 编辑站点保存后调用：按当前绑定的 PHP 版本重算端口、重建并 reload vhost，
+    /// 停掉不再使用的旧版本 CGI；站点原本在运行就用新版本重新拉起，用户不用手动停再启。
+    /// </summary>
+    public async Task UpdateSiteAsync(SiteDefinition site, string previousVersion, int previousPort,
+        bool wasRunning, CancellationToken ct = default)
+    {
+        var version = EffectivePhpVersion(site);
+        var portChanged = NormalizePhpPorts();
+        // 改域名 / 改端口基准后，重算「同名站点独立访问端口」和每个站点的应用端口，
+        // 保证 vhost 与站点当前绑定（版本、域名、端口）完全同步
+        NormalizeSitePorts();
+        NormalizeSiteAccessPorts();
+        var versionChanged = site.Kind == SiteKind.Php &&
+                             !previousVersion.Equals(version, StringComparison.OrdinalIgnoreCase);
+        Save();
+        RegenerateNginx();
+        SyncHosts();
+
+        if (site.Kind != SiteKind.Php || (!portChanged && !versionChanged)) return;
+
+        foreach (var v in new[] { previousVersion, version }
+                     .Where(v => !string.IsNullOrWhiteSpace(v))
+                     .Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            var sameVersionSites = Config.Sites.Where(s => s.Enabled && s.Kind == SiteKind.Php &&
+                EffectivePhpVersion(s).Equals(v, StringComparison.OrdinalIgnoreCase)).ToList();
+            var stillUsed = sameVersionSites.Any(s => s.Id != site.Id);
+            int bound;
+            lock (_gate) _ports.TryGetValue(PhpKey(v), out bound);
+            var expected = sameVersionSites.FirstOrDefault()?.PhpCgiPort ?? 0;
+            if (stillUsed && bound == expected) continue;
+            if (GetProcess(PhpKey(v)) is { } cgi)
+            {
+                await cgi.StopAsync(ct).ConfigureAwait(false);
+                lock (_gate) _ports.Remove(PhpKey(v));
+            }
+        }
+
+        lock (_gate) _ports.Remove(SiteKey(site));
+        if (wasRunning) await StartSiteAsync(site, ct).ConfigureAwait(false);
+        else await RefreshAsync(ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// 应用更新：安装同线补丁新版后，把绑定旧版本的站点迁到新版并重启，
+    /// 最后卸载删除旧版本——更新完成后同一应用只保留新版本。
+    /// </summary>
+    public async Task<RuntimeInstance> UpdateRuntimeReplacingOldAsync(
+        RuntimeInstance current, string targetVersion,
+        IProgress<InstallProgress>? progress = null, CancellationToken ct = default)
+    {
+        var oldVersion = current.Version;
+        // 旧版本是否为默认要在安装前判断：安装成功后默认版本会被切到新版
+        var wasDefault = Runtimes.IsPathVersion(current) ||
+            string.Equals(Config.ActiveVersion(current.Kind), oldVersion, StringComparison.OrdinalIgnoreCase);
+
+        // 先安装新版；失败会抛异常，此时不触碰任何站点和旧版本
+        var installed = await Runtimes.UpdateAsync(current, targetVersion, progress, ct).ConfigureAwait(false);
+
+        // 绑定旧版本的站点（所有语言）迁到新版；绑定为空、随默认的站点只需重启、不改版本号
+        var explicitSites = Config.Sites.Where(s =>
+            RuntimeKindOf(s) == current.Kind &&
+            !string.IsNullOrWhiteSpace(s.RuntimeVersion) &&
+            s.RuntimeVersion.Equals(oldVersion, StringComparison.OrdinalIgnoreCase)).ToList();
+        var autoSites = wasDefault
+            ? Config.Sites.Where(s => RuntimeKindOf(s) == current.Kind &&
+                string.IsNullOrWhiteSpace(s.RuntimeVersion)).ToList()
+            : new List<SiteDefinition>();
+        var restart = explicitSites.Concat(autoSites).Where(s => SiteState(s) == RunState.Running).ToList();
+
+        foreach (var site in restart)
+            await StopSiteAsync(site, ct).ConfigureAwait(false);
+
+        foreach (var site in explicitSites)
+            site.RuntimeVersion = installed.Version;
+
+        NormalizePhpPorts();
+        NormalizeSitePorts();
+        Save();
+        RegenerateNginx();
+        SyncHosts();
+
+        // 旧版本的 CGI 必须停掉，否则 Windows 下旧目录里的 exe / dll 被占用会导致删除或复制失败
+        if (current.Kind == RuntimeKind.Php && GetProcess(PhpKey(oldVersion)) is { } oldCgi)
+        {
+            await oldCgi.StopAsync(ct).ConfigureAwait(false);
+            lock (_gate) _ports.Remove(PhpKey(oldVersion));
+        }
+
+        // 用户包同步（PHP 扩展 / Python pip 包 / Node 全局 npm 包 / Rust 工具链缓存）：
+        // 必须在旧进程停掉之后、新版站点启动之前完成。失败只记录警告不中断更新——
+        // 站点已经迁到新版，旧版仍会按流程删除，用户可以在新版上重装；结果会显示在完成提示里。
+        LastPackageSyncMessage = "";
+        try
+        {
+            LastPackageSyncMessage = RuntimePackageMigrator.Migrate(current, installed, PhpExtensions, progress);
+            if (!string.IsNullOrWhiteSpace(LastPackageSyncMessage))
+                progress?.Report(new InstallProgress { Message = LastPackageSyncMessage });
+        }
+        catch (Exception ex)
+        {
+            LastPackageSyncMessage = $"包同步失败：{ex.Message}";
+            PanelLog.Warn($"{current.Kind} user package sync failed ({oldVersion} → {installed.Version}): {ex.Message}");
+            progress?.Report(new InstallProgress { Message = LastPackageSyncMessage });
+        }
+
+        foreach (var site in restart)
+            await StartSiteAsync(site, ct).ConfigureAwait(false);
+
+        // 删除旧版本实例与目录；PATH 已由更新流程切到新版，这里只清旧目录残留
+        var removed = Runtimes.Remove(current);
+        if (!removed.Ok) PanelLog.Warn($"Failed to fully remove old version {oldVersion} after update: {removed.Message}");
+
+        await RefreshAsync(ct).ConfigureAwait(false);
+        return installed;
+    }
+
+    public async Task DeleteSiteAsync(SiteDefinition site)
+    {
+        await StopSiteAsync(site).ConfigureAwait(false);
+        Config.Sites.Remove(site);
+        NormalizePhpPorts();
+        NormalizeSitePorts();
+        NormalizeSiteAccessPorts();
+        Save();
+        RegenerateNginx();
+        SyncHosts();
+        PanelLog.Info($"Deleted site: {site.Name} (files kept at {site.RootPath})");
+    }
+
+    /// <summary>把所有站点的域名同步到 hosts（受「自动写入 hosts」开关控制）。</summary>
+    public void SyncHosts()
+    {
+        if (!Config.AutoSyncHosts)
+        {
+            LastHostsMessage = "已关闭自动写入 hosts";
+            return;
+        }
+        SyncHostsNow();
+    }
+
+    /// <summary>启动时静默核对 hosts：只在不提权的前提下补齐，缺权限时仅记录提示。</summary>
+    public void SyncHostsQuiet()
+    {
+        if (!Config.AutoSyncHosts) return;
+        var domains = Config.Sites.Where(s => s.Enabled).SelectMany(s => s.DomainList).ToList();
+        if (domains.Count == 0) return;
+        var result = HostsFile.Sync(domains, allowPrompt: false);
+        LastHostsMessage = result.Message;
+        if (result.Changed) PanelLog.Info("Hosts updated");
+        else if (!result.Ok) PanelLog.Warn("Hosts sync failed: " + L.En(result.Message));
+    }
+
+    /// <summary>立即同步 hosts，返回可直接展示给用户的说明。</summary>
+    public string SyncHostsNow()
+    {
+        var domains = Config.Sites.Where(s => s.Enabled).SelectMany(s => s.DomainList).ToList();
+        var result = HostsFile.Sync(domains);
+        LastHostsMessage = result.Message;
+        if (!result.Ok) PanelLog.Warn("Hosts sync failed: " + L.En(result.Message));
+        else PanelLog.Info("Hosts already up to date");
+        Changed?.Invoke();
+        return result.Message;
+    }
+
+    /// <summary>列表里显示的浏览器访问端口：域名重复的站点走自己的独立端口。</summary>
+    public int PreviewPort(SiteDefinition site) => site.AccessPort > 0 ? site.AccessPort : Config.HttpPort;
+
+    public string PreviewUrl(SiteDefinition site) => site.AccessPort > 0
+        ? $"http://127.0.0.1:{site.AccessPort}/"
+        : $"http://{site.PrimaryDomain}:{Config.HttpPort}/";
+
+    public async Task<bool> StartSiteAsync(SiteDefinition site, CancellationToken ct = default)
+    {
+        if (site.Kind == SiteKind.Static)
+        {
+            return await StartServiceAsync(ServiceKind.Nginx, ct).ConfigureAwait(false);
+        }
+
+        if (site.Kind == SiteKind.Php)
+            return await StartPhpSiteAsync(site, ct).ConfigureAwait(false);
+
+        var runtimeKind = RuntimeKindOf(site) ?? RuntimeKind.Php;
+        // 精确匹配站点绑定的版本：Resolve(kind, version) 找不到时会退回「版本号最大」的
+        // 默认实例，多个站点选不同版本就会全跑默认版本。这里一律不回退。
+        var instance = ResolveSiteRuntime(site);
+        if (instance is null)
+        {
+            var requested = site.RuntimeVersion?.Trim() ?? "";
+            return Error(requested.Length == 0
+                ? $"未安装 {KindText.Runtime(runtimeKind)}，请先到「运行环境」安装或导入。"
+                : $"站点绑定的 {KindText.Runtime(runtimeKind)} {requested} 未安装或已被移除；"
+                  + "请到「运行环境」安装该版本，或在站点设置里换一个版本。");
+        }
+
+        var template = string.IsNullOrWhiteSpace(site.StartCommand)
+            ? Scaffold.DefaultCommand(site.Kind)
+            : site.StartCommand;
+        var expanded = CommandLine.Expand(template, instance.ExecutablePath, site.ListenPort,
+            site.RootPath, site.EntryPoint);
+        var (exe, args) = CommandLine.Split(expanded);
+
+        var env = site.ParseEnvironment();
+        env["PORT"] = site.ListenPort.ToString();
+        env["MYPANEL_SITE"] = site.Name;
+        env["MYPANEL_ROOT"] = site.RootPath;
+        var root = RuntimeManager.RootOf(instance);
+        var bin = Path.Combine(root, "bin");
+        if (Directory.Exists(bin))
+            env["PATH"] = bin + Path.PathSeparator + (Environment.GetEnvironmentVariable("PATH") ?? "");
+
+        var key = SiteKey(site);
+        var proc = GetOrCreate(key, $"Site {site.Name}");
+        lock (_gate) _ports[key] = site.ListenPort;
+        var ok = await proc.StartAsync(new LaunchOptions
+        {
+            Key = key,
+            Title = $"Site {site.Name}",
+            Executable = exe,
+            Arguments = args,
+            WorkingDirectory = site.RootPath,
+            LogFile = Paths.LogFile(key),
+            Environment = env,
+            WaitForPort = site.ListenPort,
+            WaitTimeoutMs = 90000
+        }, ct).ConfigureAwait(false);
+        if (ok) LastError = null;
+        await RefreshAsync(ct).ConfigureAwait(false);
+        return ok;
+    }
+
+    public async Task StopSiteAsync(SiteDefinition site, CancellationToken ct = default)
+    {
+        if (site.Kind == SiteKind.Static) return;
+        var key = SiteKey(site);
+        if (GetProcess(key) is { } p) await p.StopAsync(ct).ConfigureAwait(false);
+        lock (_gate) _ports.Remove(key);
+        if (site.Kind == SiteKind.Php)
+        {
+            // 按「版本」而不是按端口判断共享：不同版本各占一个 CGI 端口，
+            // 同版本多个站点才共用一个 php-cgi 进程
+            var version = EffectivePhpVersion(site);
+            var stillUsed = Config.Sites.Any(s => s.Enabled && s.Kind == SiteKind.Php &&
+                                                  s.Id != site.Id &&
+                                                  EffectivePhpVersion(s).Equals(version, StringComparison.OrdinalIgnoreCase) &&
+                                                  GetState(SiteKey(s)) == RunState.Running);
+            if (!stillUsed && GetProcess(PhpKey(version)) is { } cgi)
+            {
+                await cgi.StopAsync(ct).ConfigureAwait(false);
+                lock (_gate) _ports.Remove(PhpKey(version));
+            }
+        }
+        await RefreshAsync(ct).ConfigureAwait(false);
+    }
+
+    private async Task<bool> StartPhpSiteAsync(SiteDefinition site, CancellationToken ct)
+    {
+        var requested = site.RuntimeVersion?.Trim() ?? "";
+        // 精确匹配站点绑定的版本：绝不能让没装上的版本悄悄退回默认 PHP
+        var instance = requested.Length == 0
+            ? Runtimes.Resolve(RuntimeKind.Php)
+            : Runtimes.Installed.FirstOrDefault(r => r.Kind == RuntimeKind.Php &&
+                File.Exists(r.ExecutablePath) &&
+                r.Version.Equals(requested, StringComparison.OrdinalIgnoreCase));
+        if (instance is null)
+            return Error(requested.Length == 0
+                ? "未安装 PHP，请先到「运行环境」安装或导入。"
+                : $"站点绑定的 PHP {requested} 未安装或已被移除；请到「运行环境」安装该版本，或在站点设置里换一个版本。");
+
+        var version = instance.Version;
+        var needSave = false;
+        if (requested.Length == 0) { site.RuntimeVersion = version; needSave = true; }
+        // 无论配置来自旧版本、编辑换版本还是改过端口基准，都先确保站点端口属于它自己的版本
+        if (NormalizePhpPorts()) needSave = true;
+        if (needSave) { Save(); RegenerateNginx(); }
+
+        var phpRoot = RuntimeManager.RootOf(instance);
+        Scaffold.EnsurePhpIni(phpRoot);
+
+        var cgiKey = PhpKey(version);
+        var cgi = GetOrCreate(cgiKey, $"PHP-CGI {version}");
+        int bound;
+        lock (_gate) _ports.TryGetValue(cgiKey, out bound);
+        if (cgi.IsAlive && bound != site.PhpCgiPort)
+        {
+            // 配置迁移后旧 CGI 还绑在旧端口，重启才会监听新端口
+            PanelLog.Info($"PHP-CGI {version} port changed {bound} → {site.PhpCgiPort}; restarting process");
+            await cgi.StopAsync(ct).ConfigureAwait(false);
+            lock (_gate) _ports.Remove(cgiKey);
+        }
+        if (!cgi.IsAlive && !PortProbe.IsFree(site.PhpCgiPort))
+        {
+            // 面板更新 / 强退后 php-cgi 子进程可能没被带走，端口一直被它占着，
+            // 用户每次启动站点都会看到「端口被占用」。占用者就是 php-cgi 时
+            // 自动结束残留进程再继续，只有真正的第三方程序才提示手动处理。
+            if (await ClearStaleCgiAsync(site.PhpCgiPort, ct).ConfigureAwait(false))
+                PanelLog.Info($"Stale php-cgi on PHP FastCGI port {site.PhpCgiPort} terminated; continuing start");
+            if (!PortProbe.IsFree(site.PhpCgiPort))
+                return Error($"PHP FastCGI 端口 {site.PhpCgiPort} 被其它程序占用，" +
+                             "请在「设置」里换一个 PHP 端口基准或关闭占用该端口的程序后重试。");
+        }
+
+        if (!cgi.IsAlive)
+        {
+            var env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["PHP_FCGI_MAX_REQUESTS"] = "0",
+                // 不设置时 php-cgi 只有 1 个工作线程，并发请求会排队 → 网站时不时超时；
+                // 给每个版本 8 个常驻 worker，慢请求不再阻塞后续请求
+                ["PHP_FCGI_CHILDREN"] = "8",
+                ["PHPRC"] = phpRoot,
+                ["PATH"] = phpRoot + Path.PathSeparator + (Environment.GetEnvironmentVariable("PATH") ?? "")
+            };
+            var ok = await cgi.StartAsync(new LaunchOptions
+            {
+                Key = cgiKey,
+                Title = $"PHP-CGI {version}",
+                Executable = instance.ExecutablePath,
+                Arguments = $"-b 127.0.0.1:{site.PhpCgiPort} -c \"{Path.Combine(phpRoot, "php.ini")}\"",
+                WorkingDirectory = phpRoot,
+                LogFile = Paths.LogFile(cgiKey),
+                Environment = env,
+                WaitForPort = site.PhpCgiPort,
+                WaitTimeoutMs = 15000
+            }, ct).ConfigureAwait(false);
+            if (!ok) return false;
+        }
+        lock (_gate)
+        {
+            _ports[cgiKey] = site.PhpCgiPort;
+            _ports[SiteKey(site)] = site.PhpCgiPort;
+        }
+        var nginxOk = await StartServiceAsync(ServiceKind.Nginx, ct).ConfigureAwait(false);
+        await RefreshAsync(ct).ConfigureAwait(false);
+        return nginxOk;
+    }
+
+    private ManagedProcess? GetProcess(string key)
+    {
+        lock (_gate) return _processes.TryGetValue(key, out var p) ? p : null;
+    }
+
+    /// <summary>用 netstat 找出监听指定 127.0.0.1 端口的进程（PID + 进程名）。</summary>
+    private static (int Pid, string Name)? FindPortListener(int port)
+    {
+        var output = Fs.RunAndCapture("netstat", "-ano -p tcp", 5000);
+        foreach (var line in output.Split('\n'))
+        {
+            var parts = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            // TCP    127.0.0.1:9321    0.0.0.0:0    LISTENING    1234
+            if (parts.Length >= 5 &&
+                parts[0].Equals("TCP", StringComparison.OrdinalIgnoreCase) &&
+                parts[1].EndsWith($":{port}", StringComparison.Ordinal) &&
+                parts[3].Equals("LISTENING", StringComparison.OrdinalIgnoreCase) &&
+                int.TryParse(parts[4], out var pid))
+            {
+                try
+                {
+                    using var proc = Process.GetProcessById(pid);
+                    return (pid, Path.GetFileNameWithoutExtension(proc.ProcessName));
+                }
+                catch { /* 进程刚退出等情况，继续扫下一行 */ }
+            }
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// 端口被占时，若占用者是上次面板会话残留的 php-cgi，结束它并等待端口释放。
+    /// 只对 php-cgi 生效，第三方程序占用时返回 false，让调用方走原有报错提示。
+    /// </summary>
+    private static async Task<bool> ClearStaleCgiAsync(int port, CancellationToken ct)
+    {
+        if (FindPortListener(port) is not { } found ||
+            !found.Name.Equals("php-cgi", StringComparison.OrdinalIgnoreCase))
+            return false;
+        PanelLog.Warn($"Found stale php-cgi process (PID {found.Pid}) on port {port}; terminating it");
+        try
+        {
+            using var p = Process.GetProcessById(found.Pid);
+            p.Kill(entireProcessTree: true);
+            p.WaitForExit(3000);
+        }
+        catch (Exception ex) { PanelLog.Warn($"Error terminating stale php-cgi: {ex.Message}"); }
+        for (var i = 0; i < 20; i++)
+        {
+            if (PortProbe.IsFree(port)) return true;
+            await Task.Delay(150, ct).ConfigureAwait(false);
+        }
+        return false;
+    }
+
+    // ---------- 服务管理 ----------
+    public async Task<bool> StartServiceAsync(ServiceKind kind, CancellationToken ct = default)
+    {
+        var def = Config.Service(kind);
+        var key = SvcKey(kind);
+        lock (_gate) _ports[key] = def.Port;
+        bool ok = kind switch
+        {
+            ServiceKind.Nginx => await StartNginxAsync(def, key, ct).ConfigureAwait(false),
+            ServiceKind.Redis => await StartRedisAsync(def, key, ct).ConfigureAwait(false),
+            ServiceKind.MySql => await StartMySqlAsync(def, key, ct).ConfigureAwait(false),
+            ServiceKind.PostgreSql => await StartPostgreSqlAsync(def, key, ct).ConfigureAwait(false),
+            ServiceKind.MongoDB => await StartMongoDBAsync(def, key, ct).ConfigureAwait(false),
+            _ => Error("未知服务类型")
+        };
+        if (ok) LastError = null;
+        await RefreshAsync(ct).ConfigureAwait(false);
+        return ok;
+    }
+
+    private async Task<bool> StartNginxAsync(ServiceDefinition def, string key, CancellationToken ct)
+    {
+        var exe = Runtimes.ResolveExecutable(RuntimeKind.Nginx);
+        if (exe is null) return Error("未安装 Nginx，请先到「运行环境」安装 Nginx。");
+        NginxConf.GenerateAll();
+        var proc = GetOrCreate(key, "Nginx");
+        if (proc.IsAlive || await PortProbe.IsOpenAsync(def.Port, 150, ct).ConfigureAwait(false))
+        {
+            PanelLog.Info("Nginx is already running");
+            return true;
+        }
+        var ok = await proc.StartAsync(new LaunchOptions
+        {
+            Key = key,
+            Title = "Nginx",
+            Executable = exe,
+            Arguments = $"-p \"{Paths.NginxDir}\" -c \"{Paths.NginxMainConf}\"",
+            WorkingDirectory = Path.GetDirectoryName(exe) ?? Paths.NginxDir,
+            LogFile = Paths.LogFile(key),
+            WaitForPort = def.Port,
+            WaitTimeoutMs = 15000,
+            Detached = true
+        }, ct).ConfigureAwait(false);
+        return ok;
+    }
+
+    private async Task<bool> StartRedisAsync(ServiceDefinition def, string key, CancellationToken ct)
+    {
+        var exe = Runtimes.ResolveExecutable(RuntimeKind.Redis);
+        if (exe is null) return Error("未安装 Redis，请先到「运行环境」安装 Redis。");
+        var dir = Paths.ServiceDataDir(ServiceKind.Redis);
+        Directory.CreateDirectory(dir);
+        var conf = Path.Combine(dir, "redis.conf");
+        var text = new StringBuilder()
+            .AppendLine($"bind {def.BindAddress}")
+            .AppendLine($"port {def.Port}")
+            .AppendLine("protected-mode yes")
+            .AppendLine($"dir \"{PanelPaths.N(dir)}\"")
+            .AppendLine($"logfile \"{PanelPaths.N(Paths.LogFile(key))}\"")
+            .AppendLine("appendonly yes")
+            .AppendLine("appendfilename \"appendonly.aof\"")
+            .AppendLine("save 900 1").AppendLine("save 300 10").AppendLine("save 60 10000")
+            .AppendLine("maxmemory-policy noeviction");
+        if (!string.IsNullOrWhiteSpace(def.Password)) text.AppendLine($"requirepass {def.Password}");
+        if (!string.IsNullOrWhiteSpace(def.ExtraArguments)) text.AppendLine(def.ExtraArguments);
+        File.WriteAllText(conf, text.ToString(), new UTF8Encoding(false));
+
+        var proc = GetOrCreate(key, "Redis");
+        return await proc.StartAsync(new LaunchOptions
+        {
+            Key = key, Title = "Redis", Executable = exe,
+            Arguments = $"\"{conf}\"", WorkingDirectory = dir,
+            LogFile = Paths.LogFile(key), WaitForPort = def.Port, WaitTimeoutMs = 15000
+        }, ct).ConfigureAwait(false);
+    }
+
+    private async Task<bool> StartMySqlAsync(ServiceDefinition def, string key, CancellationToken ct)
+    {
+        var instance = Runtimes.Resolve(RuntimeKind.MySql);
+        if (instance is null) return Error("未安装 MySQL，请先到「运行环境」安装 MySQL。");
+        var root = RuntimeManager.RootOf(instance);
+        var dir = Paths.ServiceDataDir(ServiceKind.MySql);
+        var data = Path.Combine(dir, "data");
+        Directory.CreateDirectory(data);
+        var myIni = Path.Combine(dir, "my.ini");
+        // 每次启动都以特权执行一遍幂等授权 SQL，修掉 --initialize-insecure 只建 'root'@'localhost'
+        // 导致的 1130（Host '127.0.0.1' is not allowed to connect）。
+        var bootstrap = Path.Combine(dir, "bootstrap.sql");
+        WriteMySqlBootstrap(bootstrap, def);
+        var ini = $"""
+[mysqld]
+basedir={PanelPaths.N(root)}
+datadir={PanelPaths.N(data)}
+port={def.Port}
+bind-address={def.BindAddress}
+init-file="{PanelPaths.N(bootstrap)}"
+character-set-server=utf8mb4
+default-storage-engine=INNODB
+max_connections=200
+skip-name-resolve
+log-error="{PanelPaths.N(Paths.LogFile(key))}"
+[client]
+port={def.Port}
+default-character-set=utf8mb4
+[mysql]
+default-character-set=utf8mb4
+""";
+        File.WriteAllText(myIni, ini, new UTF8Encoding(false));
+
+        if (!File.Exists(Path.Combine(data, "ibdata1")) && !Directory.Exists(Path.Combine(data, "mysql")))
+        {
+            PanelLog.Info("First MySQL start: initializing data folder (may take 1 minute)…");
+            var (okInit, output) = await RunOneShotAsync(instance.ExecutablePath,
+                $"--initialize-insecure --basedir=\"{root}\" --datadir=\"{data}\" --console",
+                root, Paths.LogFile(key + "-init"), 180000, ct).ConfigureAwait(false);
+            PanelLog.AppendProcessLog(Paths.LogFile(key + "-init"), output);
+            if (!okInit) return Error($"MySQL 初始化失败，详见日志 {Paths.LogFile(key + "-init")}");
+            PanelLog.Info("MySQL data folder initialized; accounts and passwords will sync on start");
+        }
+
+        var proc = GetOrCreate(key, "MySQL");
+        return await proc.StartAsync(new LaunchOptions
+        {
+            Key = key, Title = "MySQL", Executable = instance.ExecutablePath,
+            Arguments = $"--defaults-file=\"{myIni}\" --console",
+            WorkingDirectory = root, LogFile = Paths.LogFile(key),
+            WaitForPort = def.Port, WaitTimeoutMs = 90000
+        }, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// 生成 mysqld 的 init-file 引导 SQL。
+    ///
+    /// 背景：--initialize-insecure 只会创建 'root'@'localhost'，而 my.ini 为了不依赖 DNS 反解
+    /// 开了 skip-name-resolve。客户端用 127.0.0.1 / 局域网 IP 走 TCP 连接时，host 匹配不到
+    /// 'localhost' 账号，于是报 ERROR 1130 "Host '127.0.0.1' is not allowed to connect"，
+    /// 连 -h localhost 也一样（Windows 客户端默认仍走 TCP）。
+    ///
+    /// init-file 里的语句在 mysqld 启动时以特权执行、不需要任何已有账号鉴权，所以即便是
+    /// 「一个能连的账号都没有」的旧数据目录，重启一次服务也能修好。语句全部幂等，
+    /// 并把面板里填的用户名 / 密码同步成真正生效的凭据（面板配置即数据库凭据）。
+    /// </summary>
+    private static void WriteMySqlBootstrap(string file, ServiceDefinition def)
+    {
+        var user = string.IsNullOrWhiteSpace(def.UserName) ? "root" : def.UserName.Trim();
+        var password = def.Password ?? "";
+        static string Esc(string s) => s.Replace("\\", "\\\\").Replace("'", "''");
+        var u = Esc(user);
+        var p = Esc(password);
+        var sql = new StringBuilder();
+        foreach (var host in new[] { "localhost", "127.0.0.1", "::1", "%" })
+        {
+            sql.AppendLine($"CREATE USER IF NOT EXISTS '{u}'@'{host}' IDENTIFIED BY '{p}';");
+            sql.AppendLine($"ALTER USER '{u}'@'{host}' IDENTIFIED BY '{p}';");
+            sql.AppendLine($"GRANT ALL PRIVILEGES ON *.* TO '{u}'@'{host}' WITH GRANT OPTION;");
+        }
+        sql.AppendLine("FLUSH PRIVILEGES;");
+        // init-file 里反斜杠会被当转义符，路径已统一成正斜杠；文件本身用 UTF-8 无 BOM
+        File.WriteAllText(file, sql.ToString(), new UTF8Encoding(false));
+    }
+
+    private async Task<bool> StartPostgreSqlAsync(ServiceDefinition def, string key, CancellationToken ct)
+    {
+        var instance = Runtimes.Resolve(RuntimeKind.PostgreSql);
+        if (instance is null) return Error("未安装 PostgreSQL，请先到「运行环境」安装 PostgreSQL。");
+        var root = RuntimeManager.RootOf(instance);
+        var data = Path.Combine(Paths.ServiceDataDir(ServiceKind.PostgreSql), "pgdata");
+        Directory.CreateDirectory(data);
+        var pgCtl = instance.ExecutablePath;
+        var initDb = RuntimeManager.FindSibling(instance, "initdb.exe");
+        if (!File.Exists(Path.Combine(data, "PG_VERSION")))
+        {
+            if (initDb is null) return Error("PostgreSQL 目录中未找到 initdb.exe");
+            PanelLog.Info("First PostgreSQL start: running initdb (do not run as administrator)…");
+            var (okInit, output) = await RunOneShotAsync(initDb,
+                $"-D \"{data}\" -U postgres -A trust -E UTF8", root,
+                Paths.LogFile(key + "-init"), 180000, ct).ConfigureAwait(false);
+            PanelLog.AppendProcessLog(Paths.LogFile(key + "-init"), output);
+            if (!okInit) return Error($"initdb 失败（若以管理员身份运行会失败），详见 {Paths.LogFile(key + "-init")}");
+        }
+
+        var proc = GetOrCreate(key, "PostgreSQL");
+        return await proc.StartAsync(new LaunchOptions
+        {
+            Key = key, Title = "PostgreSQL", Executable = pgCtl,
+            Arguments = $"-D \"{data}\" -l \"{Paths.LogFile(key)}\" -o \"-p {def.Port} -h {def.BindAddress}\" -w start",
+            WorkingDirectory = Path.GetDirectoryName(pgCtl) ?? root,
+            LogFile = Paths.LogFile(key), WaitForPort = def.Port, WaitTimeoutMs = 60000,
+            Detached = true
+        }, ct).ConfigureAwait(false);
+    }
+
+    private async Task<bool> StartMongoDBAsync(ServiceDefinition def, string key, CancellationToken ct)
+    {
+        var instance = Runtimes.Resolve(RuntimeKind.MongoDB);
+        if (instance is null) return Error("未安装 MongoDB，请先到「运行环境」安装 MongoDB。");
+        var data = Path.Combine(Paths.ServiceDataDir(ServiceKind.MongoDB), "db");
+        Directory.CreateDirectory(data);
+        var mongod = instance.ExecutablePath;
+        // mongod 没有单独的 init 步骤：dbpath 目录存在即自动初始化
+        var proc = GetOrCreate(key, "MongoDB");
+        return await proc.StartAsync(new LaunchOptions
+        {
+            Key = key, Title = "MongoDB", Executable = mongod,
+            Arguments = $"--dbpath \"{data}\" --bind_ip {def.BindAddress} --port {def.Port} --logpath \"{Paths.LogFile(key)}\" --logappend",
+            WorkingDirectory = Path.GetDirectoryName(mongod) ?? Paths.Root,
+            LogFile = Paths.LogFile(key), WaitForPort = def.Port, WaitTimeoutMs = 60000,
+            Detached = true
+        }, ct).ConfigureAwait(false);
+    }
+
+    public async Task StopServiceAsync(ServiceKind kind, CancellationToken ct = default)
+    {
+        var def = Config.Service(kind);
+        var key = SvcKey(kind);
+        var proc = GetProcess(key);
+
+        // 优先使用各服务自带的优雅停止方式
+        try
+        {
+            switch (kind)
+            {
+                case ServiceKind.Nginx:
+                {
+                    var exe = Runtimes.ResolveExecutable(RuntimeKind.Nginx);
+                    if (exe is not null)
+                        Fs.RunAndCapture(exe, $"-p \"{Paths.NginxDir}\" -c \"{Paths.NginxMainConf}\" -s quit", 6000);
+                    break;
+                }
+                case ServiceKind.Redis:
+                {
+                    var instance = Runtimes.Resolve(RuntimeKind.Redis);
+                    var cli = instance is null ? null : RuntimeManager.FindSibling(instance, "redis-cli.exe");
+                    if (cli is not null)
+                    {
+                        var auth = string.IsNullOrEmpty(def.Password) ? "" : $"-a {def.Password} ";
+                        Fs.RunAndCapture(cli, $"{auth}-h 127.0.0.1 -p {def.Port} shutdown nosave", 5000);
+                    }
+                    break;
+                }
+                case ServiceKind.MySql:
+                {
+                    var instance = Runtimes.Resolve(RuntimeKind.MySql);
+                    var admin = instance is null ? null : RuntimeManager.FindSibling(instance, "mysqladmin.exe");
+                    if (admin is not null)
+                    {
+                        var pass = string.IsNullOrEmpty(def.Password) ? "" : $"-p{def.Password} ";
+                        Fs.RunAndCapture(admin, $"-h 127.0.0.1 -P {def.Port} -u {def.UserName} {pass}shutdown", 8000);
+                    }
+                    break;
+                }
+                case ServiceKind.PostgreSql:
+                {
+                    var instance = Runtimes.Resolve(RuntimeKind.PostgreSql);
+                    if (instance is not null)
+                    {
+                        var data = Path.Combine(Paths.ServiceDataDir(ServiceKind.PostgreSql), "pgdata");
+                        Fs.RunAndCapture(instance.ExecutablePath, $"-D \"{data}\" -m fast -w stop", 15000);
+                    }
+                    break;
+                }
+                case ServiceKind.MongoDB:
+                {
+                    var instance = Runtimes.Resolve(RuntimeKind.MongoDB);
+                    if (instance is not null)
+                    {
+                        var data = Path.Combine(Paths.ServiceDataDir(ServiceKind.MongoDB), "db");
+                        Fs.RunAndCapture(instance.ExecutablePath, $"--dbpath \"{data}\" --shutdown", 20000);
+                    }
+                    break;
+                }
+            }
+        }
+        catch (Exception ex) { PanelLog.Warn($"Failed to gracefully stop {kind}: {ex.Message}"); }
+
+        if (proc is not null) await proc.StopAsync(ct).ConfigureAwait(false);
+        lock (_gate) _ports.Remove(key);
+        await RefreshAsync(ct).ConfigureAwait(false);
+        PanelLog.Info($"Stopped service {KindText.Service(kind)}");
+    }
+
+    public async Task<bool> ReloadNginxAsync()
+    {
+        try
+        {
+            var exe = Runtimes.ResolveExecutable(RuntimeKind.Nginx);
+            if (exe is null) return false;
+            var port = Config.HttpPort;
+            if (!await PortProbe.IsOpenAsync(port, 200).ConfigureAwait(false)) return false;
+            var output = Fs.RunAndCapture(exe, $"-p \"{Paths.NginxDir}\" -c \"{Paths.NginxMainConf}\" -s reload", 6000);
+            PanelLog.Info("Nginx config reloaded " + (string.IsNullOrWhiteSpace(output) ? "" : output));
+            return true;
+        }
+        catch (Exception ex) { PanelLog.Warn("Nginx reload failed: " + ex.Message); return false; }
+    }
+
+    // ---------- 批量 ----------
+    /// <summary>
+    /// 一键启动：所有「已安装」的后台服务（Nginx 优先）→ 所有「已启用」的站点。
+    ///
+    /// 服务清单由 ServiceCatalog.Installed(Config) 从实际已安装的运行时动态推导，
+    /// 不看 Config.AutoStartServices（那个开关只管「随面板启动」），也不遍历 Config.Services
+    /// 这份静态清单。所以用户以后新装 Redis / MySQL / PostgreSQL 或任意新登记的服务，
+    /// 一键启动都会自动带上，不用再改这里。单个服务失败只记下来，不影响其余服务与站点。
+    /// </summary>
+    public async Task StartAllAsync(CancellationToken ct = default)
+    {
+        LastError = null;
+        var services = ServiceCatalog.Installed(Config);
+        var sites = Config.Sites.Where(s => s.Enabled).ToList();
+        PanelLog.Info($"Start all: {services.Count} installed service(s) → {sites.Count} enabled site(s)");
+
+        var failures = new List<string>();
+        foreach (var kind in services.OrderBy(k => k == ServiceKind.Nginx ? 0 : 1).ThenBy(k => (int)k))
+        {
+            ct.ThrowIfCancellationRequested();
+            var runtime = ServiceCatalog.RuntimeOf(kind);
+            if (runtime is null || Runtimes.ResolveExecutable(runtime.Value) is null) continue;
+            PanelLog.Info($"Start all: service {KindText.Service(kind)}");
+            var ok = await StartServiceAsync(kind, ct).ConfigureAwait(false);
+            // StartServiceAsync 成功时会清空 LastError，所以错误要在每次调用后立刻取
+            if (!ok && !string.IsNullOrWhiteSpace(LastError))
+                failures.Add($"{KindText.Service(kind)}：{LastError}");
+        }
+
+        foreach (var site in sites)
+        {
+            ct.ThrowIfCancellationRequested();
+            PanelLog.Info($"Start all: site {site.Name}");
+            await StartSiteAsync(site, ct).ConfigureAwait(false);
+        }
+        await RefreshAsync(ct).ConfigureAwait(false);
+        if (failures.Count > 0)
+            Error("部分服务启动失败：" + string.Join("；", failures.Distinct()));
+    }
+
+    /// <summary>
+    /// 启动面板默认等价于「一键启动」：全部已安装服务（动态发现）+ 全部已启用站点，
+    /// 不再只拉起勾了自启的站点顺带一个 Nginx。用户在设置里关掉开关后，
+    /// 才退回「只启动勾了随面板启动的站点」的旧行为。
+    /// </summary>
+    public async Task AutoStartAsync(CancellationToken ct = default)
+    {
+        if (Config.AutoStartServices)
+        {
+            PanelLog.Info("Panel startup: running Start all (all services + all enabled sites)");
+            await StartAllAsync(ct).ConfigureAwait(false);
+            return;
+        }
+
+        var sites = Config.Sites.Where(s => s.Enabled && s.AutoStart).ToList();
+        if (sites.Count == 0) return;
+        PanelLog.Info($"Starting with panel: {sites.Count} site(s)");
+        await StartServiceAsync(ServiceKind.Nginx, ct).ConfigureAwait(false);
+        foreach (var site in sites)
+        {
+            ct.ThrowIfCancellationRequested();
+            await StartSiteAsync(site, ct).ConfigureAwait(false);
+        }
+        await RefreshAsync(ct).ConfigureAwait(false);
+    }
+
+    public async Task StopAllAsync(CancellationToken ct = default)
+    {
+        foreach (var site in Config.Sites.Where(s => s.Kind != SiteKind.Static).ToList())
+            await StopSiteAsync(site, ct).ConfigureAwait(false);
+        foreach (ServiceKind k in Enum.GetValues<ServiceKind>())
+            if (GetState(SvcKey(k)) != RunState.Stopped)
+                await StopServiceAsync(k, ct).ConfigureAwait(false);
+        List<ManagedProcess> all;
+        lock (_gate)
+        {
+            all = _processes.Values.ToList();
+            _ports.Clear();
+        }
+        foreach (var p in all) await p.StopAsync(ct).ConfigureAwait(false);
+        await RefreshAsync(ct).ConfigureAwait(false);
+    }
+
+    private bool Error(string message)
+    {
+        LastError = message;
+        PanelLog.Error(message);
+        Changed?.Invoke();
+        return false;
+    }
+
+    private static async Task<(bool Ok, string Output)> RunOneShotAsync(
+        string exe, string args, string workDir, string logFile, int timeoutMs, CancellationToken ct)
+    {
+        if (!File.Exists(exe)) return (false, $"Executable not found: {exe}");
+        Directory.CreateDirectory(Path.GetDirectoryName(logFile)!);
+        var psi = new ProcessStartInfo(exe, args)
+        {
+            UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = workDir,
+            RedirectStandardOutput = true, RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8
+        };
+        try
+        {
+            using var p = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start process");
+            var outTask = p.StandardOutput.ReadToEndAsync(ct);
+            var errTask = p.StandardError.ReadToEndAsync(ct);
+            var wait = p.WaitForExitAsync(ct);
+            var done = await Task.WhenAny(wait, Task.Delay(timeoutMs, ct)).ConfigureAwait(false);
+            if (done != wait)
+            {
+                try { p.Kill(true); } catch { }
+                return (false, "Initialization timed out");
+            }
+            var output = await outTask.ConfigureAwait(false) + await errTask.ConfigureAwait(false);
+            PanelLog.AppendProcessLog(logFile, output);
+            return (p.ExitCode == 0, output);
+        }
+        catch (Exception ex) { return (false, ex.Message); }
+    }
+}

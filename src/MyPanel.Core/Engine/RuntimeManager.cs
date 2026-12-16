@@ -1,0 +1,1018 @@
+using System.Diagnostics;
+using System.IO.Compression;
+using System.Net;
+using System.Net.Http;
+using System.Net.Http.Headers;
+using System.Text;
+using System.Text.RegularExpressions;
+using MyPanel.Core.Infrastructure;
+using MyPanel.Core.Models;
+using MyPanel.Localization;
+
+namespace MyPanel.Core.Engine;
+
+/// <summary>卸载结果：目录删除是否成功、给界面看的提示文案。</summary>
+public readonly record struct UninstallResult(bool Ok, string Message);
+
+public sealed class InstallProgress
+{
+    public string Message { get; init; } = "";
+    public double Percent { get; init; }
+
+    /// <summary>已下载字节数（仅下载阶段有值）。</summary>
+    public long Received { get; init; }
+
+    /// <summary>总字节数，-1 表示服务器没给。</summary>
+    public long Total { get; init; } = -1;
+
+    /// <summary>瞬时速度（字节/秒），0 表示未知。</summary>
+    public double BytesPerSecond { get; init; }
+}
+
+public sealed partial class RuntimeManager
+{
+    private readonly PanelPaths _paths;
+    private readonly PanelConfig _cfg;
+    private readonly Action _save;
+
+    // 下载中心会并发安装多个版本，PanelConfig.Runtimes 是普通 List<T>，登记必须串行化，
+    // 否则两个线程同时 Add / RemoveAll 会丢实例（表现为「第二个版本装完却没登记」）
+    private readonly object _instanceGate = new();
+
+    public event Action? Changed;
+
+    public RuntimeManager(PanelPaths paths, PanelConfig cfg, Action save)
+    {
+        _paths = paths;
+        _cfg = cfg;
+        _save = save;
+    }
+
+    public IReadOnlyList<RuntimeInstance> Installed => _cfg.Runtimes;
+
+    public RuntimeInstance? Resolve(RuntimeKind kind, string? version = null)
+    {
+        version ??= _cfg.ActiveVersion(kind);
+        var candidates = _cfg.Runtimes.Where(r => r.Kind == kind && File.Exists(r.ExecutablePath)).ToList();
+        if (!string.IsNullOrWhiteSpace(version))
+        {
+            var exact = candidates.FirstOrDefault(r => r.Version.Equals(version, StringComparison.OrdinalIgnoreCase));
+            if (exact is not null) return exact;
+        }
+        return candidates.OrderByDescending(r => r.Version, StringComparer.OrdinalIgnoreCase).FirstOrDefault();
+    }
+
+    public string? ResolveExecutable(RuntimeKind kind, string? version = null) => Resolve(kind, version)?.ExecutablePath;
+
+    /// <summary>运行时安装根目录（把 .../bin 回退一层）。</summary>
+    public static string RootOf(RuntimeInstance instance)
+    {
+        var dir = instance.InstallPath;
+        if (string.Equals(Path.GetFileName(dir), "bin", StringComparison.OrdinalIgnoreCase))
+        {
+            var parent = Path.GetDirectoryName(dir);
+            if (!string.IsNullOrEmpty(parent)) return parent;
+        }
+        return dir;
+    }
+
+    public static string? FindSibling(RuntimeInstance instance, string fileName)
+    {
+        var root = RootOf(instance);
+        var direct = Path.Combine(root, fileName);
+        if (File.Exists(direct)) return direct;
+        return Fs.FindExecutable(root, fileName);
+    }
+
+    /// <summary>设为默认版本：找到对应实例后统一走 PATH 切换流程。</summary>
+    public PathUpdateResult SetActive(RuntimeKind kind, string version)
+    {
+        var instance = _cfg.Runtimes.FirstOrDefault(r =>
+            r.Kind == kind && r.Version.Equals(version, StringComparison.OrdinalIgnoreCase));
+        if (instance is null)
+        {
+            lock (_instanceGate)
+            {
+                _cfg.SetActiveVersion(kind, version);
+                _save();
+            }
+            Changed?.Invoke();
+            return new PathUpdateResult(true, true, null);
+        }
+        return SetDefaultVersion(instance);
+    }
+
+    /// <summary>该版本是否是当前默认版本（也就是写进用户 / 系统 PATH 的版本）。</summary>
+    public bool IsPathVersion(RuntimeInstance instance) =>
+        string.Equals(_cfg.PathVersion(instance.Kind), instance.Version, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// 设为默认版本：把同一应用其它版本的目录从用户 PATH 与系统 PATH 中一次性清掉，
+    /// 再把本版本目录写进去；所有语言运行时（以及数据库 / 中间件）走同一套逻辑。
+    /// </summary>
+    public PathUpdateResult SetDefaultVersion(RuntimeInstance instance, IReadOnlyList<string>? extraRemoves = null)
+    {
+        var newDir = Path.GetDirectoryName(instance.ExecutablePath);
+        if (string.IsNullOrWhiteSpace(newDir))
+            return new PathUpdateResult(false, false, "可执行文件目录无效");
+
+        // 注册表写入（可能等管理员授权）放在配置锁外，避免阻塞其它并发安装
+        var result = ApplyPathFor(instance, newDir, extraRemoves);
+        lock (_instanceGate)
+        {
+            _cfg.SetActiveVersion(instance.Kind, instance.Version);
+            _cfg.SetPathVersion(instance.Kind, instance.Version);
+            _save();
+        }
+        // Maven 依赖 JAVA_HOME：切换默认 JDK 时跟着指向新目录，命令行始终可用
+        if (instance.Kind == RuntimeKind.Java && _cfg.Runtimes.Any(r => r.Kind == RuntimeKind.Maven))
+            UserEnvironmentPath.SetVariable("JAVA_HOME", RootOf(instance));
+        Changed?.Invoke();
+        PanelLog.Info($"Default version: {instance.DisplayName} -> {newDir} ({PathResultEn(result)})");
+        return result;
+    }
+
+    /// <summary>只做 PATH 替换，不改配置：供并发安装时先登记、锁外再写注册表。</summary>
+    private PathUpdateResult ApplyPathFor(RuntimeInstance instance, string newDir,
+        IReadOnlyList<string>? extraRemoves = null)
+    {
+        var removes = PathDirsOf(instance.Kind)
+            .Concat(extraRemoves ?? Array.Empty<string>())
+            .Where(d => !string.IsNullOrWhiteSpace(d) && !UserEnvironmentPath.SameEntry(d, newDir))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        return UserEnvironmentPath.ReplaceMany(removes, newDir);
+    }
+
+    /// <summary>把该应用所有版本的目录从用户与系统 PATH 中移除，并清除默认版本记录。</summary>
+    public PathUpdateResult ClearPathVersion(RuntimeKind kind, IReadOnlyList<string>? extraRemoves = null)
+    {
+        var dirs = PathDirsOf(kind)
+            .Concat(extraRemoves ?? Array.Empty<string>())
+            .Where(d => !string.IsNullOrWhiteSpace(d))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        var result = UserEnvironmentPath.ReplaceMany(dirs, null);
+        lock (_instanceGate)
+        {
+            _cfg.SetPathVersion(kind, null);
+            _cfg.ClearActiveVersion(kind);
+            _save();
+        }
+        Changed?.Invoke();
+        return result;
+    }
+
+    /// <summary>
+    /// 收集该应用可能写进 PATH 的所有目录：每个已安装版本的 exe 目录与安装根目录，
+    /// 加上面板运行时目录下该类型的所有版本目录及其常见 bin 子目录。
+    /// 切换默认版本时一次性全部移除，保证 PATH 里始终只留默认版本。
+    /// </summary>
+    private IReadOnlyList<string> PathDirsOf(RuntimeKind kind)
+    {
+        lock (_instanceGate)
+        {
+            var dirs = new List<string>();
+            foreach (var r in _cfg.Runtimes.Where(r => r.Kind == kind))
+            {
+                var exeDir = Path.GetDirectoryName(r.ExecutablePath);
+                if (!string.IsNullOrWhiteSpace(exeDir)) dirs.Add(exeDir);
+                if (!string.IsNullOrWhiteSpace(r.InstallPath)) dirs.Add(r.InstallPath);
+            }
+            try
+            {
+                var kindDir = _paths.RuntimeKindDir(kind);
+                if (Directory.Exists(kindDir))
+                    foreach (var versionDir in Directory.EnumerateDirectories(kindDir))
+                    {
+                        dirs.Add(versionDir);
+                        foreach (var sub in new[] { "bin", Path.Combine("cargo", "bin") })
+                        {
+                            var candidate = Path.Combine(versionDir, sub);
+                            if (Directory.Exists(candidate)) dirs.Add(candidate);
+                        }
+                        // rustup 布局：rustup\toolchains\<版本>\bin
+                        var toolchains = Path.Combine(versionDir, "rustup", "toolchains");
+                        if (Directory.Exists(toolchains))
+                            foreach (var chain in Directory.EnumerateDirectories(toolchains))
+                            {
+                                var chainBin = Path.Combine(chain, "bin");
+                                if (Directory.Exists(chainBin)) dirs.Add(chainBin);
+                            }
+                    }
+            }
+            catch (Exception ex) { PanelLog.Warn($"Failed to scan {kind} runtime folder: {ex.Message}"); }
+
+            return dirs.Where(d => !string.IsNullOrWhiteSpace(d))
+                .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        }
+    }
+
+    /// <summary>
+    /// 单个实例可能写进 PATH 的目录。必须在从配置和磁盘删除它「之前」收集：
+    /// 删完再靠 PathDirsOf 扫描配置和目录就已经找不到它，PATH 会留下指向已删除目录的死链。
+    /// </summary>
+    public static IReadOnlyList<string> OwnedPathDirsOf(RuntimeInstance instance, string runtimeDir)
+    {
+        var dirs = new List<string>();
+        var exeDir = Path.GetDirectoryName(instance.ExecutablePath);
+        if (!string.IsNullOrWhiteSpace(exeDir)) dirs.Add(exeDir);
+        if (!string.IsNullOrWhiteSpace(instance.InstallPath)) dirs.Add(instance.InstallPath);
+
+        var root = runtimeDir;
+        dirs.Add(root);
+        foreach (var sub in new[] { "bin", Path.Combine("cargo", "bin") })
+            dirs.Add(Path.Combine(root, sub));
+        var toolchains = Path.Combine(root, "rustup", "toolchains");
+        if (Directory.Exists(toolchains))
+        {
+            try
+            {
+                foreach (var chain in Directory.EnumerateDirectories(toolchains))
+                    dirs.Add(Path.Combine(chain, "bin"));
+            }
+            catch { /* 目录扫描失败不影响已收集到的路径 */ }
+        }
+        return dirs.Where(d => !string.IsNullOrWhiteSpace(d))
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    /// <summary>
+    /// 卸载删除：从配置移除、删除面板安装的运行时目录、清理用户与系统 PATH；
+    /// 如果删的是默认版本，自动把剩余的最新版本设为默认并同步更新系统环境变量。
+    /// </summary>
+    public UninstallResult Remove(RuntimeInstance instance)
+    {
+        var kind = instance.Kind;
+        // 关键：先记下这个版本写进过 PATH 的所有目录，再做删除
+        var ownedDirs = OwnedPathDirsOf(instance, _paths.RuntimeDir(kind, instance.Version));
+        bool wasDefault;
+        lock (_instanceGate)
+        {
+            wasDefault = IsPathVersion(instance) ||
+                string.Equals(_cfg.ActiveVersion(kind), instance.Version, StringComparison.OrdinalIgnoreCase);
+            if (!_cfg.Runtimes.Remove(instance))
+                return new UninstallResult(false, "该版本已不在已安装列表中");
+        }
+
+        string? deleteError = null;
+        if (!instance.Imported)
+        {
+            try
+            {
+                var dir = _paths.RuntimeDir(kind, instance.Version);
+                // 安全约束：只允许删除面板数据目录内的运行时
+                if (dir.StartsWith(_paths.RuntimesDir, StringComparison.OrdinalIgnoreCase) && Directory.Exists(dir))
+                    Directory.Delete(dir, recursive: true);
+            }
+            catch (Exception ex)
+            {
+                deleteError = ex.Message;
+                PanelLog.Warn($"Failed to delete runtime folder: {ex.Message}");
+            }
+        }
+
+        if (wasDefault)
+        {
+            var next = _cfg.Runtimes.Where(r => r.Kind == kind)
+                .OrderByDescending(r => r.Version, StringComparer.OrdinalIgnoreCase).FirstOrDefault();
+            if (next is not null) SetDefaultVersion(next, ownedDirs);
+            else ClearPathVersion(kind, ownedDirs);
+        }
+        else
+        {
+            // 非默认版本也可能被手工写进过 PATH，一并清掉它自己的目录
+            UserEnvironmentPath.ReplaceMany(ownedDirs, null);
+        }
+
+        _save();
+        Changed?.Invoke();
+        var message = instance.Imported
+            ? $"已从面板移除 {instance.DisplayName}（本机目录保留）"
+            : deleteError is null
+                ? $"已卸载并删除 {instance.DisplayName} 的运行时目录"
+                : $"已卸载 {instance.DisplayName}，但目录删除失败（可能被进程占用）：{deleteError}";
+        return new UninstallResult(deleteError is null, message);
+    }
+
+    /// <summary>导入本机已有的安装目录。</summary>
+    public RuntimeInstance Import(RuntimeKind kind, string version, string folder)
+    {
+        if (!Directory.Exists(folder)) throw new DirectoryNotFoundException(folder);
+        var descriptor = RuntimeCatalog.Get(kind);
+        var exeName = Path.GetFileName(descriptor.Executable.Replace('/', '\\'));
+        var exe = Path.Combine(folder, descriptor.Executable.Replace('/', Path.DirectorySeparatorChar));
+        if (!File.Exists(exe)) exe = Fs.FindExecutable(folder, exeName)
+                                     ?? throw new FileNotFoundException($"目录中未找到 {exeName}", folder);
+
+        var root = RootPathFor(folder, exe);
+        var instance = new RuntimeInstance
+        {
+            Kind = kind,
+            Version = string.IsNullOrWhiteSpace(version) ? DetectVersion(exe, descriptor) : version,
+            InstallPath = root,
+            ExecutablePath = exe,
+            Imported = true
+        };
+        lock (_instanceGate)
+        {
+            _cfg.Runtimes.RemoveAll(r => r.Kind == kind && r.InstallPath.Equals(root, StringComparison.OrdinalIgnoreCase));
+            _cfg.Runtimes.Add(instance);
+            _cfg.SetActiveVersion(kind, instance.Version);
+            _save();
+        }
+        Changed?.Invoke();
+        PanelLog.Info($"Imported runtime: {instance.DisplayName} <- {exe}");
+        return instance;
+    }
+
+    private static string RootPathFor(string folder, string exe)
+    {
+        var dir = Path.GetDirectoryName(exe) ?? folder;
+        if (string.Equals(Path.GetFileName(dir), "bin", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(Path.GetFileName(dir), "cmd", StringComparison.OrdinalIgnoreCase)) // MinGit 的 git.exe 在 cmd 下
+            return Path.GetDirectoryName(dir) ?? dir;
+        return folder;
+    }
+
+    public async Task<RuntimeInstance> InstallAsync(
+        RuntimeKind kind,
+        string version,
+        string? customUrl,
+        IProgress<InstallProgress> progress,
+        CancellationToken ct = default)
+    {
+        var descriptor = RuntimeCatalog.Get(kind);
+        _paths.Ensure();
+        version = version.Trim();
+        if (version.Length == 0) throw new ArgumentException("版本号不能为空", nameof(version));
+
+        // Composer / Maven 只是包管理器，必须先有 PHP / Java 才能运行。
+        // 提前拦住，避免装完发现命令行用不了还要用户自己去配。
+        if (kind is RuntimeKind.Composer or RuntimeKind.Maven)
+        {
+            var required = kind == RuntimeKind.Composer ? RuntimeKind.Php : RuntimeKind.Java;
+            if (Resolve(required)?.ExecutablePath is not { } requiredExe || !File.Exists(requiredExe))
+                throw new InvalidOperationException(
+                    $"安装 {descriptor.Name} 前需要先在面板安装 {KindText.Runtime(required)}。" +
+                    "装好后回来安装即可，命令行会自动接好，不用手动设置环境变量。");
+        }
+
+        var source = await RuntimeCatalog.ResolveAsync(kind, version, customUrl, ct).ConfigureAwait(false);
+        progress.Report(new InstallProgress { Message = $"解析下载地址：{source.Url}", Percent = 0 });
+
+        var archivePath = Path.Combine(_paths.DownloadsDir, PanelPaths.Sanitize(source.FileName));
+        await DownloadFileAsync(source.Url, archivePath, progress, ct).ConfigureAwait(false);
+        return await InstallFromArchiveAsync(kind, version, archivePath, source.Archive, source.Sha256, progress, ct)
+            .ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// 受控更新：只允许在同一条兼容线（主.次版本）内升到更高的补丁版本。
+    /// 安装新版本后，如果旧版本是默认版本，会把新版本接替为默认并同步 PATH。
+    /// 注意：站点迁移与旧版本删除由 PanelEngine.UpdateRuntimeReplacingOldAsync 统一编排，
+    /// 本方法只负责「安装新版 + 切默认」，不要单独从 UI 调用，否则旧版本会残留。
+    /// </summary>
+    public async Task<RuntimeInstance> UpdateAsync(
+        RuntimeInstance current,
+        string targetVersion,
+        IProgress<InstallProgress>? progress = null,
+        CancellationToken ct = default)
+    {
+        if (current is null) throw new ArgumentNullException(nameof(current));
+        if (string.IsNullOrWhiteSpace(targetVersion))
+            throw new ArgumentException("目标版本不能为空", nameof(targetVersion));
+
+        var descriptor = RuntimeCatalog.Get(current.Kind);
+        targetVersion = targetVersion.Trim();
+
+        // 兼容性是硬约束：跨大版本一律拒绝，由界面引导用户手动安装新版本
+        if (!RuntimeVersionRules.IsCompatible(current.Version, targetVersion))
+            throw new InvalidOperationException(
+                $"{descriptor.Name} 只能在 {RuntimeVersionRules.CompatibilityLine(current.Version)} 版本线内更新，"
+                + $"不能从 {current.Version} 跨到 {targetVersion}；如需更换大版本，请手动安装新版本。");
+        if (RuntimeVersionRules.Compare(targetVersion, current.Version) <= 0)
+            throw new InvalidOperationException(L.T("{0} 不比当前版本 {1} 新，无需更新。", targetVersion, current.Version));
+
+        var wasDefault = IsPathVersion(current) ||
+                         string.Equals(_cfg.ActiveVersion(current.Kind), current.Version,
+                             StringComparison.OrdinalIgnoreCase);
+
+        progress?.Report(new InstallProgress
+        {
+            Message = $"正在更新 {descriptor.Name} {current.Version} → {targetVersion}…",
+            Percent = 0
+        });
+
+        var installed = await InstallAsync(current.Kind, targetVersion, null,
+            progress ?? new Progress<InstallProgress>(), ct).ConfigureAwait(false);
+
+        if (wasDefault && !descriptor.DesktopApp)
+        {
+            // 把 PATH 里的旧版本目录替换成新版本，新开的终端立即生效
+            var result = SetDefaultVersion(installed);
+            progress?.Report(new InstallProgress
+            {
+                Message = $"已将默认版本切换为 {targetVersion} · {result.Summary}",
+                Percent = 100
+            });
+        }
+        else
+        {
+            progress?.Report(new InstallProgress
+            {
+                Message = $"{descriptor.Name} {targetVersion} 已安装",
+                Percent = 100
+            });
+        }
+
+        PanelLog.Info($"Updating runtime: {descriptor.Name} {current.Version} -> {targetVersion}");
+        return installed;
+    }
+
+    /// <summary>
+    /// 检查已安装运行时的可用更新：按应用类型拉取官方版本列表，失败时退回上次缓存。
+    /// 只返回同兼容线内更高的补丁版本，跨大版本不会出现在结果里。
+    /// 本机导入的版本不参与：面板不接管它的安装目录，更新语义不明确。
+    /// </summary>
+    public async Task<IReadOnlyList<RuntimeUpdateInfo>> CheckUpdatesAsync(
+        IProgress<string>? progress = null, CancellationToken ct = default)
+    {
+        var instances = Installed.Where(r => !r.Imported).ToList();
+        var versions = new Dictionary<RuntimeKind, IReadOnlyList<string>>();
+
+        foreach (var kind in instances.Select(r => r.Kind).Distinct())
+        {
+            ct.ThrowIfCancellationRequested();
+            var descriptor = RuntimeCatalog.Get(kind);
+            progress?.Report($"正在检查 {descriptor.Name} 的版本线（{descriptor.VersionChannel}）…");
+
+            IReadOnlyList<string> list;
+            try
+            {
+                list = await RuntimeCatalog.FetchVersionsAsync(kind, ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                list = _cfg.CachedVersions(kind) ?? [];
+                PanelLog.Warn($"{descriptor.Name} update check failed; using local cache: {ex.Message}");
+            }
+
+            versions[kind] = list;
+            if (list.Count > 0)
+            {
+                lock (_instanceGate)
+                {
+                    _cfg.SetCachedVersions(kind, list);
+                    _save();
+                }
+            }
+        }
+
+        return RuntimeUpdatePlanner.Plan(instances,
+            kind => versions.TryGetValue(kind, out var list) ? list : []);
+    }
+
+    /// <summary>
+    /// 只检查某一个已安装版本的更新（「总览 → 应用详情」用）：只拉取该应用的官方版本列表，
+    /// 失败时退回上次缓存，返回同一兼容线内的最高补丁版本。点哪个应用的详情就只更新哪个，
+    /// 不会牵连其它已安装版本；本机导入的版本不参与面板更新。
+    /// </summary>
+    public async Task<RuntimeUpdateInfo> CheckUpdateAsync(
+        RuntimeInstance instance,
+        IProgress<string>? progress = null,
+        CancellationToken ct = default)
+    {
+        if (instance is null) throw new ArgumentNullException(nameof(instance));
+
+        var descriptor = RuntimeCatalog.Get(instance.Kind);
+        var line = RuntimeVersionRules.CompatibilityLine(instance.Version);
+        if (instance.Imported)
+            return new RuntimeUpdateInfo(instance.Kind, instance.Version, null, line);
+
+        progress?.Report($"正在检查 {descriptor.Name} 的官方版本列表…");
+        IReadOnlyList<string> list;
+        try
+        {
+            list = await RuntimeCatalog.FetchVersionsAsync(instance.Kind, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            list = _cfg.CachedVersions(instance.Kind) ?? [];
+            PanelLog.Warn($"{descriptor.Name} update check failed; using local cache: {ex.Message}");
+        }
+
+        if (list.Count > 0)
+        {
+            lock (_instanceGate)
+            {
+                _cfg.SetCachedVersions(instance.Kind, list);
+                _save();
+            }
+        }
+        return new RuntimeUpdateInfo(instance.Kind, instance.Version,
+            RuntimeVersionRules.LatestCompatible(instance.Version, list), line);
+    }
+
+    /// <summary>
+    /// 不联网，直接用上次保存的版本列表算出「哪些版本有更新」。
+    /// 总览页与应用详情刚打开时用它，避免每次打开都请求官方站点。
+    /// </summary>
+    public IReadOnlyList<RuntimeUpdateInfo> PlanUpdatesFromCache() =>
+        RuntimeUpdatePlanner.Plan(Installed.Where(r => !r.Imported),
+            kind => _cfg.CachedVersions(kind) ?? []);
+
+    /// <summary>
+    /// 用已经下好的压缩包完成校验、解压与登记。下载中心（并发 / 断点续传）与
+    /// <see cref="InstallAsync"/> 共用这一段，避免两套安装逻辑走偏。
+    /// </summary>
+    public async Task<RuntimeInstance> InstallFromArchiveAsync(
+        RuntimeKind kind,
+        string version,
+        string archivePath,
+        ArchiveKind archive,
+        string? sha256,
+        IProgress<InstallProgress> progress,
+        CancellationToken ct = default)
+    {
+        var descriptor = RuntimeCatalog.Get(kind);
+        _paths.Ensure();
+        version = version.Trim();
+        if (version.Length == 0) throw new ArgumentException("版本号不能为空", nameof(version));
+
+        if (!string.IsNullOrWhiteSpace(sha256))
+        {
+            progress.Report(new InstallProgress { Message = "校验 SHA256…", Percent = 92 });
+            var actual = await Fs.Sha256Async(archivePath, ct).ConfigureAwait(false);
+            if (!actual.Equals(sha256, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException($"SHA256 校验失败：期望 {sha256}，实际 {actual}");
+        }
+
+        // rustup-init 靠 exe 文件名判断自己的角色：必须叫 rustup-init.exe 才是安装器，
+        // 带版本后缀（rustup-init-1.100.1.exe）会被当成 rustc 之类的 proxy 而报
+        // 「unknown proxy name」。安装前复制成标准名字再执行。
+        if (kind == RuntimeKind.Rust && archive == ArchiveKind.Exe)
+            archivePath = Fs.EnsureRustupInitName(archivePath, _paths.TempDir);
+
+        var viaRustup = kind == RuntimeKind.Rust && archive == ArchiveKind.Exe;
+        progress.Report(new InstallProgress
+        {
+            Message = viaRustup ? $"准备安装 Rust {version} 工具链…" : "解压中…",
+            Percent = 94
+        });
+        var tempExtract = Path.Combine(_paths.TempDir, $"{kind}-{PanelPaths.Sanitize(version)}-{Guid.NewGuid():N}");
+        var targetDir = _paths.RuntimeDir(kind, version);
+        try
+        {
+            string exe;
+            if (viaRustup)
+            {
+                progress.Report(new InstallProgress
+                    { Message = $"正在安装 Rust {version} 工具链（首次可能需要几分钟）…", Percent = -1 });
+                exe = await InstallRustToolchainAsync(archivePath, version, targetDir, ct)
+                    .ConfigureAwait(false);
+            }
+            else
+            {
+                switch (archive)
+                {
+                    case ArchiveKind.Zip:
+                        Fs.ExtractZip(archivePath, tempExtract);
+                        break;
+                    case ArchiveKind.TarGz:
+                        await Fs.ExtractTarGzAsync(archivePath, tempExtract, ct).ConfigureAwait(false);
+                        break;
+                    case ArchiveKind.SevenZip:
+                        await Fs.Extract7zAsync(archivePath, tempExtract, ct).ConfigureAwait(false);
+                        break;
+                    case ArchiveKind.Phar:
+                        // Composer 官方只发 phar：落盘后生成一个调用面板默认 PHP 的 bat，
+                        // PATH 指向本目录，命令行里 composer 直接可用
+                        Directory.CreateDirectory(targetDir);
+                        File.Copy(archivePath, Path.Combine(targetDir, "composer.phar"), overwrite: true);
+                        File.WriteAllText(Path.Combine(targetDir, "composer.bat"),
+                            "@echo off\r\nphp \"%~dp0composer.phar\" %*\r\n", new UTF8Encoding(false));
+                        break;
+                    default:
+                        throw new NotSupportedException("暂不支持 .exe 安装包，请使用「导入本地目录」安装已解压的版本。");
+                }
+
+                if (archive != ArchiveKind.Phar)   // phar 已直接落到目标目录，没有中间解压目录
+                    Fs.Flatten(tempExtract, targetDir);
+                var exeName = Path.GetFileName(descriptor.Executable.Replace('/', '\\'));
+                exe = Path.Combine(targetDir, descriptor.Executable.Replace('/', Path.DirectorySeparatorChar));
+                if (!File.Exists(exe)) exe = Fs.FindExecutable(targetDir, exeName)
+                                             ?? throw new FileNotFoundException($"压缩包中未找到 {exeName}", targetDir);
+            }
+
+            if (kind == RuntimeKind.Python)
+            {
+                progress.Report(new InstallProgress { Message = "引导 pip…", Percent = 96 });
+                await BootstrapPipAsync(targetDir, exe, progress, ct).ConfigureAwait(false);
+            }
+            if (kind == RuntimeKind.Maven && Resolve(RuntimeKind.Java) is { } javaInstance)
+            {
+                // mvn.cmd 需要 JAVA_HOME；装 Maven 时自动指向面板当前默认 JDK
+                var javaHome = RootOf(javaInstance);
+                if (UserEnvironmentPath.SetVariable("JAVA_HOME", javaHome))
+                    PanelLog.Info($"Set JAVA_HOME = {javaHome}");
+                else
+                    PanelLog.Warn($"Failed to write JAVA_HOME; mvn may need manual setup. JDK folder: {javaHome}");
+            }
+            if (kind == RuntimeKind.Nginx) EnsureNginxRuntimeFiles(targetDir);
+            if (descriptor.DesktopApp)
+            {
+                var dataDir = ToolLauncher.DataDir(_paths, kind);
+                Directory.CreateDirectory(dataDir);
+                // VS Code 便携模式只认安装目录内的 data 文件夹（不走环境变量）
+                if (string.IsNullOrWhiteSpace(descriptor.ToolDataEnv))
+                    Directory.CreateDirectory(Path.Combine(targetDir, "data"));
+                progress.Report(new InstallProgress
+                    { Message = $"已准备数据目录：{dataDir}", Percent = 98 });
+            }
+
+            var instance = new RuntimeInstance
+            {
+                Kind = kind,
+                Version = version,
+                InstallPath = targetDir,
+                ExecutablePath = exe,
+                Imported = false
+            };
+
+            // 登记串行化：并发装多个版本时，两个线程同时改 List<T> 会互相覆盖
+            bool needPathWrite;
+            lock (_instanceGate)
+            {
+                var hadOtherVersions = _cfg.Runtimes.Any(r => r.Kind == kind &&
+                    !r.Version.Equals(version, StringComparison.OrdinalIgnoreCase));
+                _cfg.Runtimes.RemoveAll(r => r.Kind == kind &&
+                    r.Version.Equals(version, StringComparison.OrdinalIgnoreCase));
+                _cfg.Runtimes.Add(instance);
+                needPathWrite = false;
+
+                if (descriptor.DesktopApp)
+                {
+                    // 桌面工具不写 PATH，只记录默认版本方便「打开」按钮定位
+                    _cfg.SetActiveVersion(kind, version);
+                }
+                else if (!hadOtherVersions || _cfg.PathVersion(kind) is null ||
+                         !_cfg.Runtimes.Any(r => r.Kind == kind &&
+                             r.Version.Equals(_cfg.PathVersion(kind), StringComparison.OrdinalIgnoreCase)))
+                {
+                    // 第一个装好的版本（或原默认版本已被卸载）自动成为默认版本
+                    _cfg.SetActiveVersion(kind, version);
+                    _cfg.SetPathVersion(kind, version);
+                    needPathWrite = true;
+                }
+                // 已有默认版本时，ActiveVersions / PathVersions 保持不变
+                _save();
+            }
+            Changed?.Invoke();
+
+            // 注册表写入放到锁外（可能等待管理员授权），避免卡住其它并发安装
+            if (needPathWrite)
+            {
+                var newDir = Path.GetDirectoryName(instance.ExecutablePath);
+                if (!string.IsNullOrWhiteSpace(newDir))
+                {
+                    try
+                    {
+                        var result = ApplyPathFor(instance, newDir);
+                        PanelLog.Info($"First install: wrote PATH automatically for {instance.DisplayName} ({PathResultEn(result)})");
+                    }
+                    catch (Exception ex) { PanelLog.Warn($"Failed to write environment variables automatically: {ex.Message}"); }
+                }
+            }
+
+            progress.Report(new InstallProgress { Message = $"{descriptor.Name} {version} 安装完成", Percent = 100 });
+            PanelLog.Info($"Installed runtime: {instance.DisplayName} -> {exe}");
+            return instance;
+        }
+        finally
+        {
+            try { if (Directory.Exists(tempExtract)) Directory.Delete(tempExtract, true); } catch { }
+        }
+    }
+
+    /// <summary>
+    /// 下载到 <paramref name="file"/>，支持断点续传：数据先写进 <c>.part</c>，
+    /// 暂停 / 断流后下次从已有长度继续（服务器返回 206 时）。取消时由调用方清理 .part。
+    /// </summary>
+    public static async Task DownloadFileAsync(string url, string file, IProgress<InstallProgress> progress,
+        CancellationToken ct)
+    {
+        const int attempts = 3;
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                await DownloadOnceAsync(url, file, progress, ct).ConfigureAwait(false);
+                return;
+            }
+            catch (Exception ex) when (attempt < attempts && !ct.IsCancellationRequested &&
+                                       ex is HttpRequestException or IOException or TaskCanceledException)
+            {
+                progress.Report(new InstallProgress
+                {
+                    Message = $"下载中断（{ex.Message}），{attempt * 2} 秒后继续…",
+                    Percent = 3
+                });
+                PanelLog.Warn($"Download retry {attempt}/{attempts}: {ex.Message}");
+                await Task.Delay(TimeSpan.FromSeconds(attempt * 2), ct).ConfigureAwait(false);
+            }
+        }
+    }
+
+    private static string Mb(long bytes) => $"{bytes / 1048576.0:F1} MB";
+
+    private static async Task DownloadOnceAsync(string url, string file, IProgress<InstallProgress> progress,
+        CancellationToken ct)
+    {
+        var part = file + ".part";
+        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+        var existing = File.Exists(part) ? new FileInfo(part).Length : 0;
+
+        using var http = RuntimeCatalog.CreateClient();
+        // 不用总的超时（大文件/慢网会被误杀），改由「连接/空闲」超时判断断流
+        http.Timeout = Timeout.InfiniteTimeSpan;
+
+        using var request = new HttpRequestMessage(HttpMethod.Get, url);
+        if (existing > 0) request.Headers.Range = new RangeHeaderValue(existing, null);
+
+        using var headerCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        headerCts.CancelAfter(TimeSpan.FromSeconds(60));
+        HttpResponseMessage response;
+        try
+        {
+            response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, headerCts.Token)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            throw new IOException("连接超时（60 秒未收到响应）");
+        }
+
+        using (response)
+        {
+            var resumed = existing > 0 && response.StatusCode == HttpStatusCode.PartialContent;
+            if (!resumed) existing = 0;
+            response.EnsureSuccessStatusCode();
+
+            var remaining = response.Content.Headers.ContentLength ?? -1;
+            var total = remaining >= 0 ? remaining + existing : -1;
+
+            await using var input = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+            await using var output = new FileStream(part, resumed ? FileMode.Append : FileMode.Create,
+                FileAccess.Write, FileShare.None, 81920, true);
+
+            var buffer = new byte[81920];
+            long readTotal = 0;
+            var lastReport = DateTime.UtcNow;
+            var speedWatch = System.Diagnostics.Stopwatch.StartNew();
+            long speedBytes = 0;
+            var speed = 0d;
+
+            while (true)
+            {
+                int read;
+                using (var idleCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
+                {
+                    idleCts.CancelAfter(TimeSpan.FromSeconds(90));
+                    try
+                    {
+                        read = await input.ReadAsync(buffer, idleCts.Token).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                    {
+                        throw new IOException($"下载中断（90 秒无数据，已收到 {Mb(readTotal)}）");
+                    }
+                }
+                if (read == 0) break;
+                await output.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
+                readTotal += read;
+                speedBytes += read;
+
+                var now = DateTime.UtcNow;
+                if (now - lastReport < TimeSpan.FromMilliseconds(180)) continue;
+                lastReport = now;
+                if (speedWatch.Elapsed.TotalSeconds >= 0.6)
+                {
+                    speed = speedBytes / speedWatch.Elapsed.TotalSeconds;
+                    speedWatch.Restart();
+                    speedBytes = 0;
+                }
+
+                var done = existing + readTotal;
+                progress.Report(new InstallProgress
+                {
+                    Message = total > 0 ? $"下载中 {Mb(done)} / {Mb(total)}" : $"下载中 {Mb(done)}",
+                    Percent = total > 0 ? 2 + done * 88.0 / total : -1,
+                    Received = done,
+                    Total = total,
+                    BytesPerSecond = speed
+                });
+            }
+
+            // 连接被中转代理提前截断时会得到不完整的文件，这里按 Content-Length 兜底校验
+            if (remaining > 0 && readTotal != remaining)
+                throw new IOException($"下载不完整：{readTotal}/{remaining} 字节");
+        }
+
+        File.Move(part, file, overwrite: true);
+    }
+
+    private static async Task BootstrapPipAsync(string dir, string pythonExe,
+        IProgress<InstallProgress> progress, CancellationToken ct)
+    {
+        try
+        {
+            foreach (var pth in Directory.EnumerateFiles(dir, "python*._pth"))
+            {
+                var text = File.ReadAllText(pth, Encoding.UTF8);
+                if (!text.Contains("import site", StringComparison.OrdinalIgnoreCase))
+                    File.AppendAllText(pth, Environment.NewLine + "import site" + Environment.NewLine, Encoding.UTF8);
+            }
+            using var http = RuntimeCatalog.CreateClient();
+            http.Timeout = TimeSpan.FromMinutes(3);
+            var getPip = Path.Combine(dir, "get-pip.py");
+            var script = await http.GetStringAsync("https://bootstrap.pypa.io/get-pip.py", ct).ConfigureAwait(false);
+            await File.WriteAllTextAsync(getPip, script, Encoding.UTF8, ct).ConfigureAwait(false);
+            var result = Fs.RunAndCapture(pythonExe, $"\"{getPip}\" --no-warn-script-location", 120000);
+            progress.Report(new InstallProgress { Message = "pip 引导完成", Percent = 98 });
+            PanelLog.Info("pip bootstrap result: " + (result.Length > 300 ? result[..300] : result));
+        }
+        catch (Exception ex) { PanelLog.Warn($"pip bootstrap failed (Python still works): {ex.Message}"); }
+    }
+
+    /// <summary>
+    /// Rust 官方现在只提供 rustup 与按日期分发的组件包，没有单个 zip。
+    /// 这里把 RUSTUP_HOME / CARGO_HOME 指到该版本的面板目录，静默安装指定工具链，
+    /// 再定位到工具链里真实的 rustc.exe（不依赖 rustup 代理，PATH 指向它所在 bin 即可）。
+    /// 多版本各自独立目录，卸载时整棵删除。
+    /// </summary>
+    private static async Task<string> InstallRustToolchainAsync(string installer, string version,
+        string targetDir, CancellationToken ct)
+    {
+        if (!File.Exists(installer)) throw new FileNotFoundException("未找到 rustup-init.exe", installer);
+        var rustupHome = Path.Combine(targetDir, "rustup");
+        var cargoHome = Path.Combine(targetDir, "cargo");
+        Directory.CreateDirectory(rustupHome);
+        Directory.CreateDirectory(cargoHome);
+        // 重装/更新时 cargo\bin 可能残留上次的 rustup 硬链接，rustup 再建同名链接会报
+        // os error 183（文件已存在）。安装前清掉这些链接，让 rustup 重建。
+        CleanRustupBinLinks(cargoHome);
+
+        var psi = new ProcessStartInfo(installer)
+        {
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true,
+            WorkingDirectory = targetDir
+        };
+        foreach (var arg in new[] { "-y", "--no-modify-path", "--profile", "minimal",
+                                    "--default-toolchain", version.TrimStart('v', 'V') })
+            psi.ArgumentList.Add(arg);
+        psi.Environment["RUSTUP_HOME"] = rustupHome;
+        psi.Environment["CARGO_HOME"] = cargoHome;
+        psi.Environment["RUSTUP_INIT_SKIP_PATH_CHECK"] = "yes";
+
+        using var process = Process.Start(psi)
+                            ?? throw new InvalidOperationException("无法启动 rustup-init.exe");
+        // 异步抽干两个管道，避免 rustup 输出较多时把子进程卡住
+        var stdout = process.StandardOutput.ReadToEndAsync(ct);
+        var stderr = process.StandardError.ReadToEndAsync(ct);
+        await process.WaitForExitAsync(ct).ConfigureAwait(false);
+        var output = ((await stdout.ConfigureAwait(false)) + "\n" +
+                      (await stderr.ConfigureAwait(false))).Trim();
+        PanelLog.Info($"rustup {version}: {(output.Length > 600 ? output[..600] : output)}");
+        if (process.ExitCode != 0)
+            throw new InvalidOperationException($"rustup 安装失败（退出码 {process.ExitCode}）：{output}");
+
+        var toolchains = Path.Combine(rustupHome, "toolchains");
+        var rustc = Fs.FindExecutable(toolchains, "rustc.exe") ?? Fs.FindExecutable(cargoHome, "rustc.exe");
+        if (rustc is null || !File.Exists(rustc))
+            throw new FileNotFoundException("rustup 安装完成但未找到 rustc.exe", toolchains);
+        return rustc;
+    }
+
+    /// <summary>清理 cargo\bin 里上次安装残留的 rustup 代理硬链接，避免重建时报「文件已存在」。</summary>
+    private static void CleanRustupBinLinks(string cargoHome)
+    {
+        try
+        {
+            var bin = Path.Combine(cargoHome, "bin");
+            if (!Directory.Exists(bin)) return;
+            foreach (var file in Directory.EnumerateFiles(bin))
+            {
+                var name = Path.GetFileName(file);
+                // rustup 会把 rustup.exe 硬链接成这些代理名；只删它们，保留 rustup.exe 本体与用户装的工具
+                if (name is "rustc.exe" or "rustdoc.exe" or "cargo.exe" or "rustfmt.exe" or
+                    "cargo-fmt.exe" or "clippy-driver.exe" or "cargo-clippy.exe" or
+                    "rust-analyzer.exe" or "cargo-miri.exe" or "rls.exe")
+                {
+                    try { File.Delete(file); } catch { /* 占用中的留给 rustup 处理 */ }
+                }
+            }
+        }
+        catch (Exception ex) { PanelLog.Warn($"Failed to clean rustup proxy links: {ex.Message}"); }
+    }
+
+    private static void EnsureNginxRuntimeFiles(string dir)
+    {
+        // 官方 zip 已含 conf/mime.types；缺少时补一个最小版本
+        var mime = Path.Combine(dir, "conf", "mime.types");
+        if (!File.Exists(mime))
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(mime)!);
+            File.WriteAllText(mime, "types { text/html html htm; text/css css; text/plain txt; application/javascript js; application/json json; image/png png; image/jpeg jpg; image/svg+xml svg; application/octet-stream bin; }\n");
+        }
+    }
+
+    /// <summary>扫描 PATH 和常见安装目录，导入本机已有的运行时。</summary>
+    public int DetectInstalled()
+    {
+        var added = 0;
+        foreach (var descriptor in RuntimeCatalog.All)
+        {
+            if (descriptor.DesktopApp) continue; // 桌面工具不去执行 exe 探测版本
+            var exeName = Path.GetFileName(descriptor.Executable.Replace('/', '\\'));
+            var candidates = new List<string>();
+            var pathEnv = Environment.GetEnvironmentVariable("PATH") ?? "";
+            foreach (var dir in pathEnv.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+            {
+                try { candidates.Add(Path.Combine(dir.Trim().Trim('"'), exeName)); } catch { }
+            }
+            foreach (var raw in descriptor.ProbeDirectories)
+            {
+                var dir = Environment.ExpandEnvironmentVariables(raw);
+                if (!Directory.Exists(dir)) continue;
+                try
+                {
+                    candidates.Add(Path.Combine(dir, descriptor.Executable.Replace('/', Path.DirectorySeparatorChar)));
+                    foreach (var sub in Directory.EnumerateDirectories(dir).Take(12))
+                        candidates.Add(Path.Combine(sub, "bin", exeName));
+                    candidates.Add(Path.Combine(dir, "bin", exeName));
+                }
+                catch { }
+            }
+
+            foreach (var exe in candidates.Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                if (!File.Exists(exe)) continue;
+                var real = Path.GetFullPath(exe);
+                if (_cfg.Runtimes.Any(r => r.ExecutablePath.Equals(real, StringComparison.OrdinalIgnoreCase))) continue;
+                try
+                {
+                    var version = DetectVersion(real, descriptor);
+                    if (string.IsNullOrWhiteSpace(version)) continue;
+                    lock (_instanceGate)
+                    {
+                        _cfg.Runtimes.Add(new RuntimeInstance
+                        {
+                            Kind = descriptor.Kind,
+                            Version = version,
+                            InstallPath = RootPathFor(Path.GetDirectoryName(real)!, real),
+                            ExecutablePath = real,
+                            Imported = true
+                        });
+                    }
+                    added++;
+                }
+                catch (Exception ex) { PanelLog.Warn($"Failed to detect {descriptor.Name}: {ex.Message}"); }
+            }
+        }
+        if (added > 0) { _save(); Changed?.Invoke(); PanelLog.Info($"Auto-detected {added} local runtime(s)"); }
+        return added;
+    }
+
+    private static string PathResultEn(PathUpdateResult result) =>
+        result.AllOk
+            ? "user + system PATH updated"
+            : result.UserOk
+                ? "user PATH updated; system PATH not updated"
+                : "PATH update failed";
+
+    private static string DetectVersion(string exe, RuntimeDescriptor descriptor)
+    {
+        // 桌面 GUI 程序没有 --version，执行它等于弹出窗口，改为按目录名推断
+        if (descriptor.DesktopApp || string.IsNullOrWhiteSpace(descriptor.VersionArguments))
+            return PortableVersionOf(Path.GetDirectoryName(exe)) ?? "portable";
+
+        var output = Fs.RunAndCapture(exe, descriptor.VersionArguments, 6000);
+        var match = VersionNumberRegex().Match(output);
+        return match.Success ? match.Value : "detected";
+    }
+
+    private static string? PortableVersionOf(string? folder)
+    {
+        if (string.IsNullOrWhiteSpace(folder)) return null;
+        var name = Path.GetFileName(folder.TrimEnd(Path.DirectorySeparatorChar));
+        var match = VersionNumberRegex().Match(name);
+        return match.Success ? match.Value : null;
+    }
+
+    [GeneratedRegex(@"\d+(?:\.\d+){1,3}")]
+    private static partial Regex VersionNumberRegex();
+}

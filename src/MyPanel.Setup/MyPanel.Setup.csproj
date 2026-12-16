@@ -1,0 +1,35 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <ApplicationIcon>..\MyPanel.App\Assets\app.ico</ApplicationIcon>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <RootNamespace>MyPanel.Setup</RootNamespace>
+    <AssemblyName>MyPanelSetup</AssemblyName>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <Product>MyPanel 安装程序</Product>
+    <AssemblyTitle>MyPanel 安装程序</AssemblyTitle>
+    <!-- 版本号跟随 Directory.Build.props，不要在这里单独写，否则安装界面会显示旧版本 -->
+
+  </PropertyGroup>
+  <ItemGroup>
+    <Using Include="System.IO" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- 与主程序共用同一套窗口圆角逻辑（DWM 圆角 + Win10 回退） -->
+    <Compile Include="..\MyPanel.App\WindowCorners.cs" Link="WindowCorners.cs" />
+    <!-- 卸载时清理 PATH 用同一套纯字符串逻辑，避免安装程序另写一份出现偏差 -->
+    <Compile Include="..\MyPanel.Core\Engine\PathEntries.cs" Link="PathEntries.cs" />
+    <!-- agent 标准锚点（MCP / AGENTS.md / mypanel 命令）安装与卸载共用 -->
+    <Compile Include="..\MyPanel.Core\Engine\AgentAnchors.cs" Link="AgentAnchors.cs" />
+    <!-- 中英双语：与主程序共用同一套语言判断与译文字典（纯 C#，无 WPF 依赖） -->
+    <Compile Include="..\MyPanel.Core\Localization\L.cs" Link="Localization\L.cs" />
+    <Compile Include="..\MyPanel.Core\Localization\Strings.cs" Link="Localization\Strings.cs" />
+    <Compile Include="..\MyPanel.Core\Localization\TranslationSource.cs" Link="Localization\TranslationSource.cs" />
+    <Compile Include="..\MyPanel.App\Localization\LocExtension.cs" Link="Localization\LocExtension.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- 构建时由 installer.cmd 生成：应用发布的全部文件打包后的 zip -->
+    <EmbeddedResource Include="payload.zip" Condition="Exists('payload.zip')" LogicalName="payload.zip" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,298 @@
+<UserControl x:Class="MyPanel.App.Views.OverviewView" xmlns:loc="clr-namespace:MyPanel.App.Localization"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <UserControl.Resources>
+        <!-- 统计卡片外观与普通卡片一致，但整张可点击：点「站点总数 / 运行中站点」直接跳到网站页 -->
+        <Style x:Key="StatCardButton" TargetType="Button">
+            <Setter Property="Background" Value="{StaticResource Surface}" />
+            <Setter Property="BorderBrush" Value="{StaticResource BorderBrush}" />
+            <Setter Property="Margin" Value="0,0,14,14" />
+            <Setter Property="Padding" Value="20,18" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="VerticalContentAlignment" Value="Stretch" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Root" Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1"
+                                CornerRadius="14" Padding="{TemplateBinding Padding}">
+                            <Border.Effect>
+                                <DropShadowEffect Color="#000000" Opacity="0.05" BlurRadius="12" ShadowDepth="1" />
+                            </Border.Effect>
+                            <ContentPresenter HorizontalAlignment="Stretch" VerticalAlignment="Stretch" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Root" Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+                                <Setter TargetName="Root" Property="Background" Value="#FAFCFF" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Root" Property="Background" Value="{StaticResource AccentSoftBrush}" />
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocusWithin" Value="True">
+                                <Setter TargetName="Root" Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- 已安装应用卡片：整张可点击（鼠标抬起时打开详情），内部启停按钮是普通 Button，
+             由 ButtonBase 自己吃掉鼠标事件，不会连带打开详情。
+             默认窗口（1400 宽）内容区约 1030px，232 + 12 的步进可稳定一行排 4 张。 -->
+        <Style x:Key="AppCard" TargetType="Border">
+            <Setter Property="Width" Value="232" />
+            <Setter Property="Height" Value="140" />
+            <Setter Property="Margin" Value="0,0,12,12" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Background" Value="{StaticResource Surface}" />
+            <Setter Property="BorderBrush" Value="{StaticResource BorderBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="12" />
+            <Setter Property="Padding" Value="14,12" />
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+                    <Setter Property="Background" Value="#FAFCFF" />
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+
+        <!-- 单张应用卡片：服务类带状态胶囊 + 启动/停止按钮，其余只显示分类徽标 -->
+        <DataTemplate x:Key="AppCardTemplate">
+            <Border Style="{StaticResource AppCard}" MouseLeftButtonUp="AppCard_Click">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+
+                    <DockPanel Grid.Row="0">
+                        <Border DockPanel.Dock="Left" Width="36" Height="36" CornerRadius="10"
+                                Background="{Binding Kind, Converter={StaticResource RuntimeKindSoftBrush}}">
+                            <TextBlock Text="{Binding Glyph}" HorizontalAlignment="Center"
+                                       VerticalAlignment="Center" FontSize="12.5"
+                                       FontWeight="SemiBold"
+                                       Foreground="{Binding Kind, Converter={StaticResource RuntimeKindBrush}}" />
+                        </Border>
+                        <Border DockPanel.Dock="Right" Style="{StaticResource Badge}"
+                                Background="{StaticResource GreenSoftBrush}"
+                                Visibility="{Binding IsDefault, Converter={StaticResource BoolVisible}}">
+                            <TextBlock Text="{loc:Loc '默认版本'}" FontSize="10"
+                                       Foreground="{StaticResource GreenBrush}" />
+                        </Border>
+                        <StackPanel Margin="10,0,4,0" VerticalAlignment="Center">
+                            <TextBlock Text="{Binding Name}" FontSize="13.5"
+                                       FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                            <StackPanel Orientation="Horizontal" Margin="0,2,0,0">
+                                <TextBlock Text="{Binding Version}" FontSize="11"
+                                           FontFamily="{StaticResource MonoFont}"
+                                           Foreground="{StaticResource MutedBrush}"
+                                           VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                                <Border Style="{StaticResource Badge}" Background="{StaticResource AmberSoftBrush}"
+                                        Margin="6,0,0,0" Padding="5,1" VerticalAlignment="Center"
+                                        ToolTip="{Binding UpdateTip}"
+                                        Visibility="{Binding HasUpdate, Converter={StaticResource BoolVisible}}">
+                                    <TextBlock Text="{Binding UpdateBadge}" FontSize="9.5"
+                                               Foreground="{StaticResource AmberBrush}" />
+                                </Border>
+                            </StackPanel>
+                        </StackPanel>
+                    </DockPanel>
+
+                    <TextBlock Grid.Row="1" Text="{Binding Description}" FontSize="11"
+                               Foreground="{StaticResource MutedBrush}" Margin="0,8,0,0"
+                               TextWrapping="Wrap" TextTrimming="CharacterEllipsis"
+                               MaxHeight="30" />
+
+                    <DockPanel Grid.Row="2">
+                        <Button DockPanel.Dock="Right" Style="{StaticResource AppToggleButton}"
+                                Background="{Binding RunMode, Converter={StaticResource RunModeBrush}}"
+                                Content="{Binding ToggleText}"
+                                IsEnabled="{Binding CanToggle}"
+                                Visibility="{Binding IsService, Converter={StaticResource BoolVisible}}"
+                                CommandParameter="{Binding}"
+                                Command="{Binding DataContext.ToggleAppCommand, RelativeSource={RelativeSource AncestorType={x:Type UserControl}}}" />
+                        <TextBlock DockPanel.Dock="Right" Text="{loc:Loc '详情 →'}" FontSize="11"
+                                   Foreground="{StaticResource AccentBrush}" Margin="0,0,10,0"
+                                   VerticalAlignment="Center" />
+
+                        <!-- 服务类：绿/灰状态胶囊 -->
+                        <Border DockPanel.Dock="Left" Style="{StaticResource Badge}" Padding="6,2"
+                                Background="{Binding ServiceState, Converter={StaticResource StateSoftBrush}}"
+                                Visibility="{Binding IsService, Converter={StaticResource BoolVisible}}">
+                            <StackPanel Orientation="Horizontal">
+                                <Ellipse Width="6" Height="6" Margin="0,0,5,0"
+                                         Fill="{Binding ServiceState, Converter={StaticResource StateBrush}}" />
+                                <TextBlock Text="{Binding StateLabel}" FontSize="10.5"
+                                           Foreground="{Binding ServiceState, Converter={StaticResource StateBrush}}" />
+                            </StackPanel>
+                        </Border>
+                        <!-- 非服务类：分类色标（PHP / Python / VS Code 这类不需要常驻进程） -->
+                        <Border DockPanel.Dock="Left" Style="{StaticResource Badge}" Padding="6,2"
+                                Background="{Binding Category, Converter={StaticResource CategorySoftBrush}}"
+                                Visibility="{Binding IsService, Converter={StaticResource BoolHidden}}">
+                            <TextBlock Text="{Binding CategoryName}" FontSize="10.5"
+                                       Foreground="{Binding Category, Converter={StaticResource CategoryBrush}}" />
+                        </Border>
+                        <TextBlock />
+                    </DockPanel>
+                </Grid>
+            </Border>
+        </DataTemplate>
+
+        <!-- 分类分组：语言运行时 / 数据库 / 工具软件，标题带对应色标与数量 -->
+        <DataTemplate x:Key="AppGroupTemplate">
+            <StackPanel Margin="0,0,0,14">
+                <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
+                    <Border Width="3" Height="14" CornerRadius="1.5" VerticalAlignment="Center"
+                            Background="{Binding Category, Converter={StaticResource CategoryBrush}}" />
+                    <TextBlock Text="{Binding Name}" FontSize="12.5" FontWeight="SemiBold"
+                               Margin="8,0,8,0" VerticalAlignment="Center" />
+                    <Border Style="{StaticResource Badge}"
+                            Background="{Binding Category, Converter={StaticResource CategorySoftBrush}}">
+                        <TextBlock Text="{Binding Count}" FontSize="10.5" FontWeight="SemiBold"
+                                   Foreground="{Binding Category, Converter={StaticResource CategoryBrush}}" />
+                    </Border>
+                </StackPanel>
+                <ItemsControl ItemsSource="{Binding Apps}" ItemTemplate="{StaticResource AppCardTemplate}">
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <WrapPanel Orientation="Horizontal" />
+                        </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                </ItemsControl>
+            </StackPanel>
+        </DataTemplate>
+    </UserControl.Resources>
+
+    <ScrollViewer x:Name="Root" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <Grid MinHeight="{Binding ViewportHeight, ElementName=Root}">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+
+            <!-- ============ 顶部统计 ============ -->
+            <UniformGrid Grid.Row="0" Columns="4">
+                <!-- 这两张统计卡片整块可点击，跳到「网站」栏 -->
+                <Button Style="{StaticResource StatCardButton}" Command="{Binding NavigateCommand}"
+                        CommandParameter="Sites">
+                    <StackPanel>
+                        <DockPanel>
+                            <TextBlock Text="{loc:Loc '站点总数'}" Style="{StaticResource StatLabel}" />
+                            <Border DockPanel.Dock="Right" Width="26" Height="26" CornerRadius="7"
+                                    Background="{StaticResource AccentSoftBrush}">
+                                <Path Data="{StaticResource IconGlobe}" Stretch="Uniform" Width="13" Height="13"
+                                      Stroke="{StaticResource AccentBrush}" StrokeThickness="1.6"
+                                      StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+                            </Border>
+                        </DockPanel>
+                        <TextBlock Text="{Binding TotalSites}" Style="{StaticResource StatValue}" Margin="0,8,0,0" />
+                        <TextBlock Text="{loc:Loc '本地托管的网站'}" Style="{StaticResource Muted}" Margin="0,2,0,0" />
+                    </StackPanel>
+                </Button>
+
+                <Button Style="{StaticResource StatCardButton}" Command="{Binding NavigateCommand}"
+                        CommandParameter="Sites">
+                    <StackPanel>
+                        <DockPanel>
+                            <TextBlock Text="{loc:Loc '运行中站点'}" Style="{StaticResource StatLabel}" />
+                            <Border DockPanel.Dock="Right" Width="26" Height="26" CornerRadius="7"
+                                    Background="{StaticResource GreenSoftBrush}">
+                                <Ellipse Width="9" Height="9" Fill="{StaticResource GreenBrush}" />
+                            </Border>
+                        </DockPanel>
+                        <TextBlock Text="{Binding RunningSites}" Style="{StaticResource StatValue}" Margin="0,8,0,0"
+                                   Foreground="{StaticResource GreenBrush}" />
+                        <TextBlock Text="{loc:Loc '进程与端口正常'}" Style="{StaticResource Muted}" Margin="0,2,0,0" />
+                    </StackPanel>
+                </Button>
+
+                <Border Style="{StaticResource Card}" Margin="0,0,14,14" Padding="20,18">
+                    <StackPanel>
+                        <DockPanel>
+                            <TextBlock Text="{loc:Loc '运行中服务'}" Style="{StaticResource StatLabel}" />
+                            <Border DockPanel.Dock="Right" Width="26" Height="26" CornerRadius="7"
+                                    Background="{StaticResource PurpleSoftBrush}">
+                                <Path Data="{StaticResource IconServer}" Stretch="Uniform" Width="13" Height="13"
+                                      Stroke="{StaticResource PurpleBrush}" StrokeThickness="1.6"
+                                      StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+                            </Border>
+                        </DockPanel>
+                        <TextBlock Text="{Binding RunningServices}" Style="{StaticResource StatValue}" Margin="0,8,0,0"
+                                   Foreground="{StaticResource PurpleBrush}" />
+                        <TextBlock Text="{loc:Loc '后台常驻服务'}" Style="{StaticResource Muted}" Margin="0,2,0,0" />
+                    </StackPanel>
+                </Border>
+
+                <Border Style="{StaticResource Card}" Margin="0,0,0,14" Padding="20,18">
+                    <StackPanel>
+                        <DockPanel>
+                            <TextBlock Text="{loc:Loc '已安装应用'}" Style="{StaticResource StatLabel}" />
+                            <Border DockPanel.Dock="Right" Width="26" Height="26" CornerRadius="7"
+                                    Background="{StaticResource CyanSoftBrush}">
+                                <Path Data="{StaticResource IconLayers}" Stretch="Uniform" Width="13" Height="13"
+                                      Stroke="{StaticResource CyanBrush}" StrokeThickness="1.6"
+                                      StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+                            </Border>
+                        </DockPanel>
+                        <TextBlock Text="{Binding InstalledRuntimes}" Style="{StaticResource StatValue}" Margin="0,8,0,0"
+                                   Foreground="{StaticResource CyanBrush}" />
+                        <Button Style="{StaticResource GhostButton}" Content="{loc:Loc '去管理'}" Margin="-9,2,0,0"
+                                Foreground="{StaticResource AccentBrush}"
+                                HorizontalAlignment="Left" Command="{Binding NavigateCommand}" CommandParameter="Runtimes" />
+                    </StackPanel>
+                </Border>
+            </UniformGrid>
+
+            <!-- ============ 下半部分：已安装的应用（按分类分组） ============ -->
+            <Grid Grid.Row="1" VerticalAlignment="Top">
+                <Border Style="{StaticResource Card}" Margin="0,0,0,14" Padding="24,20" MinHeight="300">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                        </Grid.RowDefinitions>
+
+                        <DockPanel Grid.Row="0" Margin="0,0,0,16">
+                            <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
+                                <TextBlock Text="{loc:Loc '已安装的应用'}" Style="{StaticResource SectionTitle}" />
+                                <Border Style="{StaticResource Badge}" Background="{StaticResource AccentSoftBrush}"
+                                        Margin="10,0,0,0">
+                                    <TextBlock Text="{Binding AppsCount}" FontSize="11.5" FontWeight="SemiBold"
+                                               Foreground="{StaticResource AccentBrush}" />
+                                </Border>
+                            </StackPanel>
+                        </DockPanel>
+
+                        <Grid Grid.Row="1">
+                            <ItemsControl ItemsSource="{Binding AppGroups}"
+                                          ItemTemplate="{StaticResource AppGroupTemplate}" />
+
+                            <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center"
+                                        Visibility="{Binding HasNoApps, Converter={StaticResource BoolVisible}}">
+                                <Border Width="52" Height="52" CornerRadius="14" Background="{StaticResource SurfaceAlt}"
+                                        HorizontalAlignment="Center">
+                                    <Path Data="{StaticResource IconLayers}" Stretch="Uniform" Width="24" Height="24"
+                                          Stroke="{StaticResource MutedBrush}" StrokeThickness="1.5"
+                                          StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+                                </Border>
+                                <TextBlock Text="{loc:Loc '还没有安装任何应用'}" FontSize="13" FontWeight="SemiBold"
+                                           Margin="0,14,0,0" HorizontalAlignment="Center" />
+                                <TextBlock Text="{loc:Loc '到「运行环境」下载或导入一个运行时，装好后就会出现在这里'}"
+                                           Style="{StaticResource Muted}" Margin="0,5,0,0" HorizontalAlignment="Center" />
+                                <Button Style="{StaticResource PrimaryButton}" Content="{loc:Loc '去运行环境'}" Margin="0,16,0,0"
+                                        HorizontalAlignment="Center" Command="{Binding NavigateCommand}"
+                                        CommandParameter="Runtimes" />
+                            </StackPanel>
+                        </Grid>
+                    </Grid>
+                </Border>
+            </Grid>
+        </Grid>
+    </ScrollViewer>
+</UserControl>

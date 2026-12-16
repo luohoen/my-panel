@@ -1,0 +1,98 @@
+using System.Collections.ObjectModel;
+using System.ComponentModel;
+using System.Runtime.CompilerServices;
+using System.Windows.Input;
+using MyPanel.Localization;
+
+namespace MyPanel.App.ViewModels;
+
+public abstract class ObservableObject : INotifyPropertyChanged
+{
+    public event PropertyChangedEventHandler? PropertyChanged;
+
+    public void OnPropertyChanged([CallerMemberName] string? name = null) =>
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
+
+    protected bool Set<T>(ref T field, T value, [CallerMemberName] string? name = null)
+    {
+        if (EqualityComparer<T>.Default.Equals(field, value)) return false;
+        field = value;
+        OnPropertyChanged(name);
+        return true;
+    }
+}
+
+public sealed class RelayCommand : ICommand
+{
+    private readonly Action<object?> _execute;
+    private readonly Func<object?, bool>? _canExecute;
+
+    public RelayCommand(Action<object?> execute, Func<object?, bool>? canExecute = null)
+    {
+        _execute = execute;
+        _canExecute = canExecute;
+    }
+
+    public RelayCommand(Action execute, Func<bool>? canExecute = null)
+        : this(_ => execute(), canExecute is null ? null : _ => canExecute()) { }
+
+    public event EventHandler? CanExecuteChanged;
+
+    public bool CanExecute(object? parameter) => _canExecute?.Invoke(parameter) ?? true;
+
+    public void Execute(object? parameter) => _execute(parameter);
+
+    public void RaiseCanExecuteChanged() => CanExecuteChanged?.Invoke(this, EventArgs.Empty);
+}
+
+/// <summary>异步命令：执行期间自动禁用，并把异常统一上报到状态栏。</summary>
+public sealed class AsyncCommand : ICommand, INotifyPropertyChanged
+{
+    private readonly Func<object?, Task> _execute;
+    private readonly Action<Exception>? _onError;
+    private bool _running;
+
+    public AsyncCommand(Func<object?, Task> execute, Action<Exception>? onError = null)
+    {
+        _execute = execute;
+        _onError = onError;
+    }
+
+    public AsyncCommand(Func<Task> execute, Action<Exception>? onError = null)
+        : this(_ => execute(), onError) { }
+
+    public event EventHandler? CanExecuteChanged;
+    public event PropertyChangedEventHandler? PropertyChanged;
+
+    public bool IsRunning
+    {
+        get => _running;
+        private set
+        {
+            if (_running == value) return;
+            _running = value;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsRunning)));
+            CanExecuteChanged?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
+    public bool CanExecute(object? parameter) => !IsRunning;
+
+    public async void Execute(object? parameter)
+    {
+        if (IsRunning) return;
+        IsRunning = true;
+        try { await _execute(parameter).ConfigureAwait(true); }
+        catch (Exception ex) { _onError?.Invoke(ex); }
+        finally { IsRunning = false; }
+    }
+}
+
+public static class CollectionExtensions
+{
+    public static void ReplaceWith<T>(this ObservableCollection<T> collection, IEnumerable<T> items)
+    {
+        collection.Clear();
+        foreach (var item in items) collection.Add(item);
+    }
+}

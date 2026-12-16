@@ -1,0 +1,60 @@
+<Window x:Class="MyPanel.App.Views.AboutWindow" xmlns:loc="clr-namespace:MyPanel.App.Localization"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
+        Title="{loc:Loc '关于 MyPanel'}" Width="440" SizeToContent="Height"
+        WindowStartupLocation="CenterOwner" ResizeMode="NoResize"
+        WindowStyle="None" Background="{StaticResource AppBg}"
+        FontFamily="{StaticResource AppFont}" UseLayoutRounding="True"
+        TextOptions.TextFormattingMode="Display">
+
+    <shell:WindowChrome.WindowChrome>
+        <shell:WindowChrome CaptionHeight="38" ResizeBorderThickness="0" GlassFrameThickness="0"
+                            CornerRadius="0" UseAeroCaptionButtons="False" />
+    </shell:WindowChrome.WindowChrome>
+
+    <Border BorderBrush="{StaticResource BorderBrush}" BorderThickness="1">
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="38" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+
+            <Grid Grid.Row="0" Background="{StaticResource TitleBarBg}">
+                <Border VerticalAlignment="Bottom" Height="1" Background="{StaticResource DividerBrush}" />
+                <TextBlock Text="{loc:Loc '关于'}" HorizontalAlignment="Center" VerticalAlignment="Center"
+                           FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource MutedBrush}" />
+                <Button Style="{StaticResource CaptionCloseButton}" Tag="{StaticResource CapClose}"
+                        Width="46" HorizontalAlignment="Right"
+                        shell:WindowChrome.IsHitTestVisibleInChrome="True" Click="Close_Click" ToolTip="{loc:Loc '关闭'}" />
+            </Grid>
+
+            <StackPanel Grid.Row="1" Margin="30,24,30,26">
+                <Border Style="{StaticResource LogoTile}" Width="72" Height="72" CornerRadius="18"
+                        HorizontalAlignment="Center">
+                    <Viewbox Stretch="Uniform">
+                        <Canvas Width="32" Height="32">
+                            <Path Data="{StaticResource LogoMark}" Style="{StaticResource LogoStroke}" />
+                            <Path Data="{StaticResource LogoDotShape}" Style="{StaticResource LogoDot}" />
+                        </Canvas>
+                    </Viewbox>
+                </Border>
+
+                <TextBlock Text="MyPanel" FontSize="23" FontWeight="Bold" HorizontalAlignment="Center"
+                           Margin="0,16,0,0" />
+                <TextBlock x:Name="VersionText" Style="{StaticResource Muted}" HorizontalAlignment="Center"
+                           Margin="0,5,0,0" />
+
+                <TextBlock x:Name="CopyrightText" Style="{StaticResource Muted}" HorizontalAlignment="Center"
+                           Margin="0,22,0,0" FontSize="11.5" />
+
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,20,0,0">
+                    <Button Style="{StaticResource SecondaryButton}" Content="{loc:Loc '打开安装目录'}" Width="128"
+                            Click="OpenFolder_Click" />
+                    <Button Style="{StaticResource PrimaryButton}" Content="{loc:Loc '好'}" Width="96" Margin="10,0,0,0"
+                            Click="Close_Click" />
+                </StackPanel>
+            </StackPanel>
+        </Grid>
+    </Border>
+</Window>

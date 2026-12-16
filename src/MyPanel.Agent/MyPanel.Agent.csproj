@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <RootNamespace>MyPanel.Agent</RootNamespace>
+    <!-- 不能叫 mypanel：Windows 文件系统大小写不敏感，会和 MyPanel.exe/dll 撞名互相覆盖 -->
+    <AssemblyName>panelagent</AssemblyName>
+    <UseAppHost>true</UseAppHost>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\MyPanel.Core\MyPanel.Core.csproj" />
+  </ItemGroup>
+</Project>

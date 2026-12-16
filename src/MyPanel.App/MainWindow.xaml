@@ -1,0 +1,396 @@
+<Window x:Class="MyPanel.App.MainWindow" xmlns:loc="clr-namespace:MyPanel.App.Localization"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
+        xmlns:vm="clr-namespace:MyPanel.App.ViewModels"
+        xmlns:views="clr-namespace:MyPanel.App.Views"
+        Title="MyPanel"
+        Width="1400" Height="900" MinWidth="1140" MinHeight="700"
+        WindowStartupLocation="CenterScreen"
+        WindowStyle="None" ResizeMode="CanResize"
+        Background="{StaticResource AppBg}"
+        FontFamily="{StaticResource AppFont}"
+        UseLayoutRounding="True"
+        SnapsToDevicePixels="True"
+        TextOptions.TextFormattingMode="Display"
+        TextOptions.TextRenderingMode="ClearType">
+
+    <shell:WindowChrome.WindowChrome>
+        <shell:WindowChrome CaptionHeight="48" ResizeBorderThickness="6" GlassFrameThickness="0"
+                            CornerRadius="0" UseAeroCaptionButtons="False" />
+    </shell:WindowChrome.WindowChrome>
+
+    <Window.Resources>
+        <DataTemplate DataType="{x:Type vm:OverviewViewModel}"><views:OverviewView /></DataTemplate>
+        <DataTemplate DataType="{x:Type vm:SitesViewModel}"><views:SitesView /></DataTemplate>
+        <DataTemplate DataType="{x:Type vm:RuntimesViewModel}"><views:RuntimesView /></DataTemplate>
+        <DataTemplate DataType="{x:Type vm:LogsViewModel}"><views:LogsView /></DataTemplate>
+        <DataTemplate DataType="{x:Type vm:SettingsViewModel}"><views:SettingsView /></DataTemplate>
+    </Window.Resources>
+
+    <Border x:Name="Shell" Background="{StaticResource AppBg}">
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="48" />
+                <RowDefinition Height="*" />
+                <RowDefinition Height="28" />
+            </Grid.RowDefinitions>
+
+            <!-- ============ 标题栏：Logo + 菜单（左） / 运行状态 + 窗口按钮（右） ============ -->
+            <Grid Grid.Row="0" Background="{StaticResource TitleBarBg}">
+                <Border VerticalAlignment="Bottom" Height="1" Background="{StaticResource DividerBrush}" />
+
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+
+                    <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="14,0,0,0"
+                                shell:WindowChrome.IsHitTestVisibleInChrome="True">
+                        <!-- Logo -->
+                        <Border Style="{StaticResource LogoTile}" Width="26" Height="26" CornerRadius="7"
+                                VerticalAlignment="Center">
+                            <Viewbox Stretch="Uniform">
+                                <Canvas Width="32" Height="32">
+                                    <Path Data="{StaticResource LogoMark}" Style="{StaticResource LogoStroke}" />
+                                    <Path Data="{StaticResource LogoDotShape}" Style="{StaticResource LogoDot}" />
+                                </Canvas>
+                            </Viewbox>
+                        </Border>
+
+                        <Border Width="1" Height="18" Background="{StaticResource DividerBrush}" Margin="12,0,8,0" />
+
+                        <!-- 菜单 -->
+                        <Grid>
+                            <ToggleButton x:Name="FileMenu" Style="{StaticResource MenuBarItem}" Content="{loc:Loc '文件'}" />
+                            <Popup IsOpen="{Binding IsChecked, ElementName=FileMenu, Mode=TwoWay}" StaysOpen="False"
+                                   PlacementTarget="{Binding ElementName=FileMenu}" Placement="Bottom" VerticalOffset="8"
+                                   AllowsTransparency="True" PopupAnimation="Fade" Focusable="False">
+                                <Border Style="{StaticResource MenuPopup}">
+                                    <StackPanel>
+                                        <Button Style="{StaticResource MenuItemButton}" Content="{loc:Loc '新建网站…'}" Tag="Ctrl+N"
+                                                Click="MenuNewSite_Click" />
+                                        <Button Style="{StaticResource MenuItemButton}" Content="{loc:Loc '打开网站目录'}"
+                                                Click="MenuOpenWww_Click" />
+                                        <Button Style="{StaticResource MenuItemButton}" Content="{loc:Loc '打开安装目录'}"
+                                                Click="MenuOpenRoot_Click" />
+                                        <Button Style="{StaticResource MenuItemButton}" Content="{loc:Loc '编辑 panel.json'}"
+                                                Click="MenuOpenConfig_Click" />
+                                        <Border Style="{StaticResource MenuSeparator}" />
+                                        <Button Style="{StaticResource MenuItemButton}" Content="{loc:Loc '隐藏到托盘'}" Tag="Alt+F4"
+                                                Click="MenuHideToTray_Click" />
+                                    </StackPanel>
+                                </Border>
+                            </Popup>
+                        </Grid>
+
+                        <Grid>
+                            <ToggleButton x:Name="RunMenu" Style="{StaticResource MenuBarItem}" Content="{loc:Loc '运行'}" />
+                            <Popup IsOpen="{Binding IsChecked, ElementName=RunMenu, Mode=TwoWay}" StaysOpen="False"
+                                   PlacementTarget="{Binding ElementName=RunMenu}" Placement="Bottom" VerticalOffset="8"
+                                   AllowsTransparency="True" PopupAnimation="Fade" Focusable="False">
+                                <Border Style="{StaticResource MenuPopup}">
+                                    <StackPanel>
+                                        <Button Style="{StaticResource MenuItemButton}" Content="{Binding RunButtonText}"
+                                                Command="{Binding ToggleRunCommand}" Click="MenuCloseOnly_Click" />
+                                        <Border Style="{StaticResource MenuSeparator}" />
+                                        <Button Style="{StaticResource MenuItemButton}" Content="{loc:Loc '重载 Nginx 配置'}"
+                                                Click="MenuReloadNginx_Click" />
+                                        <Button Style="{StaticResource MenuItemButton}" Content="{loc:Loc '同步 hosts'}"
+                                                Click="MenuSyncHosts_Click" />
+                                    </StackPanel>
+                                </Border>
+                            </Popup>
+                        </Grid>
+
+                        <Grid>
+                            <ToggleButton x:Name="ToolMenu" Style="{StaticResource MenuBarItem}" Content="{loc:Loc '工具软件'}" />
+                            <Popup IsOpen="{Binding IsChecked, ElementName=ToolMenu, Mode=TwoWay}" StaysOpen="False"
+                                   PlacementTarget="{Binding ElementName=ToolMenu}" Placement="Bottom" VerticalOffset="8"
+                                   AllowsTransparency="True" PopupAnimation="Fade" Focusable="False">
+                                <Border Style="{StaticResource MenuPopup}">
+                                    <StackPanel>
+                                        <Button Style="{StaticResource MenuItemButton}" Content="{loc:Loc 'DBX 数据库管理器'}"
+                                                Click="MenuDbx_Click" />
+                                        <Button Style="{StaticResource MenuItemButton}" Content="{loc:Loc 'PHP 扩展…'}"
+                                                Click="MenuPhpExtensions_Click" />
+                                        <Border Style="{StaticResource MenuSeparator}" />
+                                        <Button Style="{StaticResource MenuItemButton}" Content="{loc:Loc '打开 hosts 目录'}"
+                                                Click="MenuOpenHosts_Click" />
+                                        <Button Style="{StaticResource MenuItemButton}" Content="{loc:Loc '编辑 nginx.conf'}"
+                                                Click="MenuOpenNginxConf_Click" />
+                                        <Button Style="{StaticResource MenuItemButton}" Content="{loc:Loc '清空日志文件'}"
+                                                Click="MenuClearLogs_Click" />
+                                    </StackPanel>
+                                </Border>
+                            </Popup>
+                        </Grid>
+
+                        <Grid>
+                            <ToggleButton x:Name="WindowMenu" Style="{StaticResource MenuBarItem}" Content="{loc:Loc '窗口'}" />
+                            <Popup IsOpen="{Binding IsChecked, ElementName=WindowMenu, Mode=TwoWay}" StaysOpen="False"
+                                   PlacementTarget="{Binding ElementName=WindowMenu}" Placement="Bottom" VerticalOffset="8"
+                                   AllowsTransparency="True" PopupAnimation="Fade" Focusable="False">
+                                <Border Style="{StaticResource MenuPopup}">
+                                    <StackPanel>
+                                        <Button Style="{StaticResource MenuItemButton}" Content="{loc:Loc '总览'}" Tag="1"
+                                                Click="MenuNavigate_Click" />
+                                        <Button Style="{StaticResource MenuItemButton}" Content="{loc:Loc '网站'}" Tag="2"
+                                                Click="MenuNavigate_Click" />
+                                        <Button Style="{StaticResource MenuItemButton}" Content="{loc:Loc '运行环境'}" Tag="3"
+                                                Click="MenuNavigate_Click" />
+                                        <Button Style="{StaticResource MenuItemButton}" Content="{loc:Loc '日志'}" Tag="4"
+                                                Click="MenuNavigate_Click" />
+                                        <Button Style="{StaticResource MenuItemButton}" Content="{loc:Loc '设置'}" Tag="5"
+                                                Click="MenuNavigate_Click" />
+                                        <Border Style="{StaticResource MenuSeparator}" />
+                                        <Button Style="{StaticResource MenuItemButton}" Content="{loc:Loc '最小化'}"
+                                                Click="MenuMinimize_Click" />
+                                        <Button Style="{StaticResource MenuItemButton}" Content="{loc:Loc '最大化 / 还原'}"
+                                                Click="MenuMaximize_Click" />
+                                    </StackPanel>
+                                </Border>
+                            </Popup>
+                        </Grid>
+
+                        <Grid>
+                            <ToggleButton x:Name="HelpMenu" Style="{StaticResource MenuBarItem}" Content="{loc:Loc '帮助'}" />
+                            <Popup IsOpen="{Binding IsChecked, ElementName=HelpMenu, Mode=TwoWay}" StaysOpen="False"
+                                   PlacementTarget="{Binding ElementName=HelpMenu}" Placement="Bottom" VerticalOffset="8"
+                                   AllowsTransparency="True" PopupAnimation="Fade" Focusable="False">
+                                <Border Style="{StaticResource MenuPopup}">
+                                    <StackPanel>
+                                        <Button Style="{StaticResource MenuItemButton}" Content="{loc:Loc '使用说明'}"
+                                                Click="MenuHelp_Click" />
+                                        <Button Style="{StaticResource MenuItemButton}" Content="{loc:Loc '打开日志目录'}"
+                                                Click="MenuOpenLogs_Click" />
+                                        <Border Style="{StaticResource MenuSeparator}" />
+                                        <Button Style="{StaticResource MenuItemButton}" Content="{loc:Loc '检查更新…'}"
+                                                Click="MenuCheckUpdate_Click" />
+                                        <Border Style="{StaticResource MenuSeparator}" />
+                                        <Button Style="{StaticResource MenuItemButton}" Content="{loc:Loc '关于 MyPanel'}"
+                                                Click="MenuAbout_Click" />
+                                    </StackPanel>
+                                </Border>
+                            </Popup>
+                        </Grid>
+                    </StackPanel>
+
+                    <!-- 运行状态 -->
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,16,0"
+                                shell:WindowChrome.IsHitTestVisibleInChrome="True">
+                        <Ellipse Width="7" Height="7" VerticalAlignment="Center">
+                            <Ellipse.Style>
+                                <Style TargetType="Ellipse">
+                                    <Setter Property="Fill" Value="#B9B9C0" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsAnyRunning}" Value="True">
+                                            <Setter Property="Fill" Value="{StaticResource GreenBrush}" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Ellipse.Style>
+                        </Ellipse>
+                        <TextBlock Text="{Binding TitleStatus}" FontSize="12" Margin="7,0,0,0"
+                                   Foreground="{StaticResource MutedBrush}" VerticalAlignment="Center" />
+                    </StackPanel>
+
+                    <!-- Windows 11 窗口按钮：贴右上角，悬停浅灰，关闭悬停红底 -->
+                    <Grid Grid.Column="2" shell:WindowChrome.IsHitTestVisibleInChrome="True">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="46" />
+                            <ColumnDefinition Width="46" />
+                            <ColumnDefinition Width="46" />
+                        </Grid.ColumnDefinitions>
+                        <Button Grid.Column="0" Style="{StaticResource CaptionButton}" Tag="{StaticResource CapMinimize}"
+                                Click="MinButton_Click" ToolTip="{loc:Loc '最小化'}" />
+                        <Button Grid.Column="1" x:Name="MaxButton" Style="{StaticResource CaptionButton}"
+                                Tag="{StaticResource CapMaximize}"
+                                Click="MaxButton_Click" ToolTip="{loc:Loc '最大化'}" />
+                        <Button Grid.Column="2" Style="{StaticResource CaptionCloseButton}"
+                                Tag="{StaticResource CapClose}"
+                                Click="CloseButton_Click" ToolTip="{loc:Loc '关闭'}" />
+                    </Grid>
+                </Grid>
+            </Grid>
+
+            <!-- ============ 主体 ============ -->
+            <Grid Grid.Row="1">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="244" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+
+                <!-- 侧边栏 -->
+                <Grid Grid.Column="0" Background="{StaticResource NavBg}">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+
+                    <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="22,20,18,22">
+                        <Border Style="{StaticResource LogoTile}" Width="38" Height="38" CornerRadius="10">
+                            <Viewbox Stretch="Uniform">
+                                <Canvas Width="32" Height="32">
+                                    <Path Data="{StaticResource LogoMark}" Style="{StaticResource LogoStroke}" />
+                                </Canvas>
+                            </Viewbox>
+                        </Border>
+                        <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
+                            <TextBlock Text="MyPanel" FontSize="15.5" FontWeight="SemiBold" />
+                            <TextBlock Text="{loc:Loc '本地开发环境'}" FontSize="11.5" Foreground="{StaticResource MutedBrush}"
+                                       Margin="0,2,0,0" />
+                        </StackPanel>
+                    </StackPanel>
+
+                    <StackPanel Grid.Row="1">
+                        <TextBlock Text="{loc:Loc '工作区'}" FontSize="11.5" FontWeight="SemiBold" Margin="26,0,0,8"
+                                   Foreground="{StaticResource MutedBrush}" />
+
+                        <Button Style="{StaticResource NavButton}" Command="{Binding NavigateCommand}" CommandParameter="Overview"
+                                Background="{Binding CurrentPage, Converter={StaticResource PageBg}, ConverterParameter=Overview}"
+                                Foreground="{Binding CurrentPage, Converter={StaticResource PageFg}, ConverterParameter=Overview}">
+                            <StackPanel Orientation="Horizontal">
+                                <Path Style="{StaticResource NavIcon}" Data="{StaticResource IconHome}" />
+                                <TextBlock Text="{loc:Loc '总览'}" Margin="12,0,0,0" FontSize="13.5"
+                                           Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+                            </StackPanel>
+                        </Button>
+
+                        <Button Style="{StaticResource NavButton}" Command="{Binding NavigateCommand}" CommandParameter="Sites"
+                                Background="{Binding CurrentPage, Converter={StaticResource PageBg}, ConverterParameter=Sites}"
+                                Foreground="{Binding CurrentPage, Converter={StaticResource PageFg}, ConverterParameter=Sites}">
+                            <StackPanel Orientation="Horizontal">
+                                <Path Style="{StaticResource NavIcon}" Data="{StaticResource IconGlobe}" />
+                                <TextBlock Text="{loc:Loc '网站'}" Margin="12,0,0,0" FontSize="13.5"
+                                           Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+                            </StackPanel>
+                        </Button>
+
+                        <Button Style="{StaticResource NavButton}" Command="{Binding NavigateCommand}" CommandParameter="Runtimes"
+                                Background="{Binding CurrentPage, Converter={StaticResource PageBg}, ConverterParameter=Runtimes}"
+                                Foreground="{Binding CurrentPage, Converter={StaticResource PageFg}, ConverterParameter=Runtimes}">
+                            <StackPanel Orientation="Horizontal">
+                                <Path Style="{StaticResource NavIcon}" Data="{StaticResource IconLayers}" />
+                                <TextBlock Text="{loc:Loc '运行环境'}" Margin="12,0,0,0" FontSize="13.5"
+                                           Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+                            </StackPanel>
+                        </Button>
+
+                        <Button Style="{StaticResource NavButton}" Command="{Binding NavigateCommand}" CommandParameter="Logs"
+                                Background="{Binding CurrentPage, Converter={StaticResource PageBg}, ConverterParameter=Logs}"
+                                Foreground="{Binding CurrentPage, Converter={StaticResource PageFg}, ConverterParameter=Logs}">
+                            <StackPanel Orientation="Horizontal">
+                                <Path Style="{StaticResource NavIcon}" Data="{StaticResource IconLogs}" />
+                                <TextBlock Text="{loc:Loc '日志'}" Margin="12,0,0,0" FontSize="13.5"
+                                           Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+                            </StackPanel>
+                        </Button>
+
+                        <TextBlock Text="{loc:Loc '系统'}" FontSize="11.5" FontWeight="SemiBold" Margin="26,20,0,8"
+                                   Foreground="{StaticResource MutedBrush}" />
+
+                        <Button Style="{StaticResource NavButton}" Command="{Binding NavigateCommand}" CommandParameter="Settings"
+                                Background="{Binding CurrentPage, Converter={StaticResource PageBg}, ConverterParameter=Settings}"
+                                Foreground="{Binding CurrentPage, Converter={StaticResource PageFg}, ConverterParameter=Settings}">
+                            <StackPanel Orientation="Horizontal">
+                                <Path Style="{StaticResource NavIcon}" Data="{StaticResource IconSettings}" />
+                                <TextBlock Text="{loc:Loc '设置'}" Margin="12,0,0,0" FontSize="13.5"
+                                           Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+                            </StackPanel>
+                        </Button>
+
+                        <!-- 不进页面，直接弹收款码 -->
+                        <Button Style="{StaticResource NavButton}" Background="Transparent"
+                                Foreground="{StaticResource TextBrush}" Click="NavDonate_Click"
+                                ToolTip="{loc:Loc '打开打赏二维码'}">
+                            <StackPanel Orientation="Horizontal">
+                                <Path Style="{StaticResource NavIcon}" Data="{StaticResource IconChat}" />
+                                <TextBlock Text="{loc:Loc '打赏作者'}" Margin="12,0,0,0" FontSize="13.5"
+                                           Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+                            </StackPanel>
+                        </Button>
+                    </StackPanel>
+
+                    <StackPanel Grid.Row="2" Margin="20,0,20,18">
+                        <Border Background="#FFFFFF" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1"
+                                CornerRadius="10" Padding="13,11">
+                            <StackPanel>
+                                <StackPanel Orientation="Horizontal">
+                                    <Ellipse Width="6" Height="6" Fill="{StaticResource GreenBrush}" VerticalAlignment="Center" />
+                                    <TextBlock Text="Windows 10 / 11" FontSize="11.5" Margin="7,0,0,0"
+                                               Foreground="{StaticResource MutedBrush}" />
+                                </StackPanel>
+                                <TextBlock x:Name="VersionLabel" Text="" FontSize="11.5" Margin="0,5,0,0"
+                                           Foreground="{StaticResource MutedBrush}" />
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </Grid>
+
+                <!-- 内容区 -->
+                <Grid Grid.Column="1" Background="{StaticResource AppBg}">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+
+                    <!-- 页头 -->
+                    <Grid Grid.Row="0" Margin="32,26,32,20">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                            <TextBlock Text="{Binding PageTitle}" Style="{StaticResource PageTitle}" />
+                            <!-- 网站页改用页面内的概览条，不再重复显示说明文案 -->
+                            <TextBlock Text="{Binding PageSubtitle}" FontSize="12.5"
+                                       Foreground="{StaticResource MutedBrush}" Margin="0,6,0,0"
+                                       Visibility="{Binding ShowPageSubtitle, Converter={StaticResource BoolVisible}}" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                            <Button Style="{StaticResource PowerButton}"
+                                    Background="{Binding RunMode, Converter={StaticResource RunModeBrush}}"
+                                    Content="{Binding RunButtonText}" Command="{Binding ToggleRunCommand}" />
+                        </StackPanel>
+                    </Grid>
+
+                    <ProgressBar Grid.Row="1" Height="2" Style="{StaticResource ProgressBarModern}" IsIndeterminate="True"
+                                 BorderThickness="0" Background="Transparent"
+                                 Visibility="{Binding IsBusy, Converter={StaticResource BoolVisible}}" />
+
+                    <Grid Grid.Row="2">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                        </Grid.RowDefinitions>
+
+                        <Border Grid.Row="0" CornerRadius="10" Background="{StaticResource RedSoftBrush}"
+                                Margin="32,0,32,14" Padding="14,10"
+                                Visibility="{Binding ErrorText, Converter={StaticResource StringVisible}}">
+                            <TextBlock Text="{Binding ErrorText}" Foreground="{StaticResource RedBrush}"
+                                       TextWrapping="Wrap" FontSize="12.5" />
+                        </Border>
+
+                        <ContentControl Grid.Row="1" Content="{Binding CurrentView}" Margin="32,0,32,20" />
+                    </Grid>
+                </Grid>
+            </Grid>
+
+            <!-- 状态栏 -->
+            <Grid Grid.Row="2" Background="{StaticResource TitleBarBg}">
+                <Border VerticalAlignment="Top" Height="1" Background="{StaticResource DividerBrush}" />
+                <Grid Margin="22,0,22,0">
+                    <TextBlock Text="{Binding StatusText}" VerticalAlignment="Center" FontSize="11.5"
+                               Foreground="{StaticResource MutedBrush}" TextTrimming="CharacterEllipsis" />
+                    <TextBlock x:Name="StatusVersionText" HorizontalAlignment="Right" VerticalAlignment="Center"
+                               FontSize="11.5" Foreground="{StaticResource MutedBrush}" />
+                </Grid>
+            </Grid>
+        </Grid>
+    </Border>
+</Window>
