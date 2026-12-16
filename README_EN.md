@@ -2,9 +2,16 @@
 
 [简体中文](README.md) | [English](README_EN.md)
 
-MyPanel is a local development environment panel for Windows. It brings the runtimes, services and sites your websites need together in one window: once installed, there is nothing to configure by hand and no pile of commands to remember — just open the panel and get to work.
+**MyPanel — the new-generation Windows AI panel with first-class AI Agent integration.**
 
-The interface is available in **Chinese / English**. Chinese systems show Chinese automatically and other systems show English, and you can switch manually in Settings → Display language.
+MyPanel is a local development environment panel for Windows 10 / 11, and an **AI-native Windows panel built for the AI Agent era**. It brings the runtimes, services and sites your websites need together in one window, and registers itself automatically as a local execution service for AI coding agents: once installed, there is nothing to configure by hand and no pile of commands to remember — just open the panel, or simply let your agent drive it, and get to work.
+
+- **AI Agent native**: the installer registers MyPanel with zero configuration for WorkBuddy, Cursor, GitHub Copilot, Claude Code, opencode, Codex and other AI coding tools. Through MCP (18 tools), the `mypanel` command or `AGENTS.md`, agents can inspect status, create sites, start and stop services, and install or switch runtimes directly (see "Using MyPanel with AI agents" below).
+- **All-in-one development environment**: PHP, Python, Node.js, Go, Java, Rust, .NET, Ruby and other runtimes; Nginx / Apache / Caddy / Tomcat and other web servers; MySQL / Redis / PostgreSQL / MongoDB and other databases; plus site management, PHP extensions, configuration and logs, and updates — all in one panel.
+- **Light, portable, clean**: runtimes are installed portably — no registry writes, no Windows services, nothing left behind after uninstall.
+- **Chinese / English**: the interface is available in **Chinese and English**. Chinese systems show Chinese automatically and other systems show English, and you can switch manually in Settings → Display language.
+
+> In short: leave your local Windows web environment to MyPanel, and leave the thinking and coding to your AI Agent.
 
 ## Interface preview
 
@@ -99,12 +106,12 @@ If MyPanel has been helpful to you, welcome to scan a QR code to support the aut
 
 Copyright © 2026 luohonen
 
-This program is licensed under the **Server Side Public License v1 (SSPL v1)**. See [`LICENSE`](LICENSE) at the repository root for the full terms.
+This program is licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0)**. See [`LICENSE`](LICENSE) at the repository root for the full terms.
 
 Key points:
 
-- You may freely use, modify and distribute it; personal and internal company use are both unrestricted.
+- You may freely use, modify and distribute it; personal use, internal company use and commercial use are all unrestricted.
 - When you distribute this program or a modified version, you must provide the complete source code and keep the original copyright notice and license terms.
-- If you offer a modified version to third parties as a service, section 13 requires you to publish the source code of that service.
+- If you offer a modified version to users over a network, section 13 requires you to publish the corresponding complete source code to those users.
 
-SSPL is not an OSI-approved open source license. If you need to reuse this program's code in a strictly open source project, please confirm first that the SSPL terms fit your situation.
+AGPL-3.0 is an OSI-approved open source license. If you want to reuse this program's code in your project, simply comply with the AGPL-3.0 terms.

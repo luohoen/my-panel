@@ -2,9 +2,16 @@
 
 [简体中文](README.md) | [English](README_EN.md)
 
-MyPanel 是一款运行在 Windows 上的本地开发环境面板。它把网站运行所需的运行环境、服务和站点集中到一个界面里管理：装好之后，不用逐个手工配置，也不用记一堆命令，打开面板就能开始干活。
+**MyPanel —— 支持 AI Agent 接入的 Windows 新一代 AI 面板。**
 
-支持**中文 / 英文**双语界面，中文系统自动显示中文、其它系统显示英文，也可在「设置 → 显示语言」里手动切换。
+MyPanel 是一款面向 Windows 10 / 11 的本地开发环境面板，更是一块**原生为 AI Agent 而生的 Windows AI 面板**。它把网站运行所需的运行环境、服务和站点集中到一个界面里管理，同时自动登记为 AI 编程 Agent 的本地执行服务：装好之后，不用逐个手工配置，也不用记一堆命令，打开面板——或者直接让 Agent 帮你操作——就能开始干活。
+
+- **AI Agent 原生接入**：安装即登记，零配置接入 WorkBuddy、Cursor、GitHub Copilot、Claude Code、opencode、Codex 等 AI 编程工具。Agent 可以通过 MCP（18 个工具）、`mypanel` 命令或 `AGENTS.md` 直接查看状态、创建站点、启停服务、安装与切换运行环境（详见下方「配合 AI Agent 使用」）。
+- **一站式开发环境**：PHP、Python、Node.js、Go、Java、Rust、.NET、Ruby 等运行环境，Nginx / Apache / Caddy / Tomcat 等 Web 服务器，MySQL / Redis / PostgreSQL / MongoDB 等数据库，以及站点管理、PHP 扩展、配置与日志、版本更新，全部在一个面板里完成。
+- **轻量、便携、干净**：运行时全部便携安装，不写注册表、不装 Windows 服务，卸载后不残留。
+- **中英双语界面**：支持**中文 / 英文**，中文系统自动显示中文、其它系统显示英文，也可在「设置 → 显示语言」里手动切换。
+
+> 一句话：把 Windows 上的本地 Web 环境交给 MyPanel，把思考和写代码留给 AI Agent。
 
 ## 界面预览
 
@@ -99,12 +106,12 @@ agent 调用时如果面板没开，会自动以托盘模式拉起面板；引�
 
 Copyright © 2026 luohonen
 
-本程序以 **Server Side Public License v1（SSPL v1）** 授权，完整条款见仓库根目录的 [`LICENSE`](LICENSE)。
+本程序以 **GNU Affero General Public License v3.0（AGPL-3.0）** 授权，完整条款见仓库根目录的 [`LICENSE`](LICENSE)。
 
 要点：
 
-- 可以自由使用、修改、分发，个人使用和公司内部使用都不受限制。
+- 可以自由使用、修改、分发，个人使用、公司内部使用以及商业使用都不受限制。
 - 分发本程序或其修改版时，必须一并提供完整源码，并保留原版权声明与许可条款。
-- 如果把你修改后的版本作为服务提供给第三方使用，需要按第 13 条公开该服务的源码。
+- 如果你修改后的版本通过网络向用户提供服务，按第 13 条必须向这些用户公开对应的完整源码。
 
-SSPL 不是 OSI 认可的开源许可证。如果你需要在严格意义上的开源项目里复用本程序的代码，请先确认 SSPL 条款符合你的场景。
+AGPL-3.0 是 OSI 认可的开源许可证。如果你需要在项目里复用本程序的代码，遵守 AGPL-3.0 条款即可。
