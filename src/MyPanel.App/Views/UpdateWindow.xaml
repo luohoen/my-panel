@@ -24,7 +24,7 @@
                 <Border VerticalAlignment="Bottom" Height="1" Background="{StaticResource DividerBrush}" />
                 <TextBlock Text="{loc:Loc '检查更新'}" HorizontalAlignment="Center" VerticalAlignment="Center"
                            FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource MutedBrush}" />
-                <Button Style="{StaticResource CaptionCloseButton}" Tag="{StaticResource CapClose}"
+                <Button x:Name="CloseButton" Style="{StaticResource CaptionCloseButton}" Tag="{StaticResource CapClose}"
                         Width="46" HorizontalAlignment="Right"
                         shell:WindowChrome.IsHitTestVisibleInChrome="True" Click="Close_Click" ToolTip="{loc:Loc '关闭'}" />
             </Grid>

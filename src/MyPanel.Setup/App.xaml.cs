@@ -5,7 +5,7 @@ namespace MyPanel.Setup;
 
 public partial class App : Application
 {
-    private void Application_Startup(object sender, StartupEventArgs e)
+    private async void Application_Startup(object sender, StartupEventArgs e)
     {
         // 安装器语言：已安装面板里用户手动选过语言就沿用，否则按系统 UI 语言（中文系统中文，其余英文）。
         L.Apply(SetupEngine.ConfiguredLanguage());
@@ -37,10 +37,12 @@ public partial class App : Application
             return;
         }
 
-        // 静默模式（供脚本 / 自动化调用）：不开窗口，返回码 0 = 成功
+        // 静默模式（供脚本 / 自动化调用）：不开窗口，返回码 0 = 成功。
+        // 客户端「检查更新」带来的 /silent /restart（更新路径）例外：显示重新安装动画窗口。
         var target = string.IsNullOrWhiteSpace(dir)
             ? SetupEngine.InstalledDir ?? SetupEngine.DefaultInstallDir
             : dir!;
+        var updateMode = silent && !uninstall && HasFlag(args, "/restart", "--restart");
         SetupEngine.LogToFile((uninstall ? "Silent uninstall: " : "Silent install: ") + target);
 
         if (!SetupEngine.CanWriteDirectory(target, out var reason))
@@ -57,11 +59,17 @@ public partial class App : Application
             return;
         }
 
+        if (updateMode)
+        {
+            await RunAnimatedUpdateAsync(target, GetOption(args, "/from="), desktop, startMenu);
+            return;
+        }
+
         try
         {
             if (uninstall) SetupEngine.Uninstall(target, removeData, m => SetupEngine.LogToFile("  " + m));
             else SetupEngine.Install(target, desktop, startMenu, m => SetupEngine.LogToFile("  " + m));
-            // 客户端「检查更新」会带 /restart 调用：装完直接把面板重新拉起来
+            // 脚本静默更新带 /restart 时同样装完拉起面板（不开窗口）
             if (!uninstall && HasFlag(args, "/restart", "--restart"))
             {
                 try { SetupEngine.LaunchInstalled(target); }
@@ -77,6 +85,37 @@ public partial class App : Application
             // 现在失败时把面板拉回来并给出可操作的中文提示；脚本调用的纯静默安装不弹窗。
             if (silent && !uninstall && HasFlag(args, "/restart", "--restart"))
                 ReportUpdateFailure(ex);
+            Shutdown(1);
+        }
+    }
+
+    /// <summary>
+    /// 客户端检查更新的安装过程：先显示蓝底白字的重新安装动画，真实进度来自 SetupEngine.Install；
+    /// 装完切对勾、后台拉起新面板，等面板窗口出现后再淡出安装窗口。
+    /// </summary>
+    private async Task RunAnimatedUpdateAsync(string target, string? fromVersion, bool desktop, bool startMenu)
+    {
+        var window = new UpdateProgressWindow(fromVersion, SetupEngine.Version);
+        MainWindow = window;
+        window.Show();
+        try
+        {
+            await Task.Run(() => SetupEngine.Install(target, desktop, startMenu,
+                m => SetupEngine.LogToFile("  " + m),
+                (percent, phase) => window.ReportProgress(percent, phase)));
+            window.MarkCompleted();
+            // 拉起面板放后台执行，让对勾动画在等待期间继续流畅播放
+            await Task.Run(() => SetupEngine.LaunchInstalled(target));
+            await Task.Delay(520);
+            await window.FadeOutAsync();
+            window.Close();
+            Shutdown(0);
+        }
+        catch (Exception ex)
+        {
+            SetupEngine.LogToFile("Failed: " + ex);
+            window.Close();
+            ReportUpdateFailure(ex);
             Shutdown(1);
         }
     }

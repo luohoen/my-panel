@@ -1,4 +1,7 @@
+using System.IO;
 using System.Windows;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
 using MyPanel.Core.Engine;
 using MyPanel.Core.Infrastructure;
 using MyPanel.Localization;
@@ -6,12 +9,12 @@ using MyPanel.Localization;
 namespace MyPanel.App.Views;
 
 /// <summary>
-/// 检查更新对话框：检查 → 有新版本 → 下载（带进度）→ 校验 → 退出并静默安装。
-/// 安装包由 MyPanelSetup.exe /silent /restart 接管，装完会自动把面板重新拉起。
+/// 检查更新对话框：检查 → 有新版本 → 下载（带进度）→ 校验 → 平滑切入安装动画。
+/// 安装包由 MyPanelSetup.exe /silent /restart 接管，安装器会显示重新安装动画并自动拉起面板。
 /// </summary>
 public partial class UpdateWindow : Window
 {
-    private enum Stage { Checking, UpToDate, Available, Downloading, Ready, Failed }
+    private enum Stage { Checking, UpToDate, Available, Downloading, Ready, Installing, Failed }
 
     private readonly PanelEngine _engine;
     // 用户点过「取消」后重新下载必须换一个新的 token，否则重试会立刻被已取消的 token 打断
@@ -25,9 +28,23 @@ public partial class UpdateWindow : Window
         InitializeComponent();
         WindowCorners.Apply(this);
         _engine = engine;
+        // 文字切换时做轻微上浮淡入，状态切换更顺滑
+        StatusText.RenderTransform = new TranslateTransform();
+        DetailText.RenderTransform = new TranslateTransform();
         CurrentVersionText.Text = L.T($"当前版本 {UpdateService.CurrentVersion.ToString(3)}");
         Loaded += async (_, _) => await CheckAsync();
         Closed += (_, _) => CancelWork();
+    }
+
+    private static void AnimateIn(FrameworkElement element)
+    {
+        if (element.Visibility != Visibility.Visible) return;
+        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+        element.BeginAnimation(OpacityProperty,
+            new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(240)) { EasingFunction = ease });
+        if (element.RenderTransform is TranslateTransform shift)
+            shift.BeginAnimation(TranslateTransform.YProperty,
+                new DoubleAnimation(7, 0, TimeSpan.FromMilliseconds(260)) { EasingFunction = ease });
     }
 
     private void CancelWork()
@@ -118,8 +135,8 @@ public partial class UpdateWindow : Window
             _installer = await _engine.Updates.DownloadAsync(_check.Manifest, progress, FreshToken().Token);
             if (!IsVisible) return;
             SetStage(Stage.Ready, L.T("更新已就绪"),
-                L.T("安装包已下载并通过校验。点击「退出并安装」，所有站点与服务会先停止，装完自动重新启动面板。"),
-                primary: L.T("退出并安装"), secondary: L.T("稍后"));
+                L.T("安装包已下载并通过校验。点击「立即重启并安装」后将自动停止站点与服务，并显示更新安装动画。"),
+                primary: L.T("立即重启并安装"), secondary: L.T("稍后"));
             ProgressBox.Visibility = Visibility.Collapsed;
         }
         catch (OperationCanceledException)
@@ -145,17 +162,16 @@ public partial class UpdateWindow : Window
     private async Task InstallAsync()
     {
         if (string.IsNullOrEmpty(_installer)) return;
+        if (!File.Exists(_installer))
+        {
+            SetStage(Stage.Failed, L.T("安装包已不存在"), L.T("请重新下载更新安装包。"),
+                primary: L.T("重新下载"), secondary: L.T("关闭"));
+            return;
+        }
 
-        var confirm = MessageBox.Show(this,
-            L.T("MyPanel 会先停止全部站点与服务，然后退出并安装新版本。\n安装完成后会自动重新启动。\n\n是否继续？"),
-            L.T("安装更新"), MessageBoxButton.OKCancel, MessageBoxImage.Question);
-        if (confirm != MessageBoxResult.OK) return;
-
-        PrimaryAction.IsEnabled = false;
-        SecondaryAction.IsEnabled = false;
-        StatusText.Text = L.T("正在退出并安装…");
-        DetailText.Text = L.T("正在停止站点与服务，随后安装程序会自动接管。");
-        ProgressBox.Visibility = Visibility.Collapsed;
+        // 不再弹系统确认框：直接在窗口内平滑切到安装准备状态，接着由安装器的动画窗口接管
+        SetStage(Stage.Installing, L.T("正在准备重新安装…"),
+            L.T("正在停止站点与服务，随后自动开始安装…"), indeterminate: true);
 
         try
         {
@@ -166,18 +182,25 @@ public partial class UpdateWindow : Window
             PanelLog.Warn("Error stopping services before update: " + L.En(ex.Message));
         }
 
+        if (!IsVisible) return;
+
+        ProgressText.Text = L.T("正在启动安装程序…");
+        DetailText.Text = L.T("正在启动安装程序，如出现权限提示请点「是」…");
+        AnimateIn(DetailText);
+
         try
         {
             _engine.Updates.StartInstaller(_installer);
         }
         catch (Exception ex)
         {
-            PrimaryAction.IsEnabled = true;
-            SecondaryAction.IsEnabled = true;
-            SetStage(Stage.Failed, L.T("无法启动安装程序"), L.T(ex.Message), primary: L.T("重试"), secondary: L.T("关闭"));
+            SetStage(Stage.Failed, L.T("无法启动安装程序"), L.T(ex.Message),
+                primary: L.T("重试"), secondary: L.T("关闭"));
             return;
         }
 
+        // 稍等安装动画窗口出现后再退出，衔接更自然
+        await Task.Delay(450);
         App.ExitApp();
     }
 
@@ -194,8 +217,9 @@ public partial class UpdateWindow : Window
                 await InstallAsync();
                 break;
             case Stage.Failed:
-                // 已经有清单就直接续传下载（已完成分片会复用），不用重新检查一遍
-                if (_check?.Manifest is not null) await DownloadAsync();
+                // 安装包已就绪时直接重试安装（不用重新下载）；否则按原逻辑续传下载或重新检查
+                if (!string.IsNullOrEmpty(_installer) && File.Exists(_installer)) await InstallAsync();
+                else if (_check?.Manifest is not null) await DownloadAsync();
                 else await CheckAsync();
                 break;
             case Stage.UpToDate:
@@ -211,10 +235,15 @@ public partial class UpdateWindow : Window
             CancelWork();
             return;
         }
+        if (_stage == Stage.Installing) return;
         Close();
     }
 
-    private void Close_Click(object sender, RoutedEventArgs e) => Close();
+    private void Close_Click(object sender, RoutedEventArgs e)
+    {
+        if (_stage == Stage.Installing) return;
+        Close();
+    }
 
     // ---------------- 视图状态 ----------------
 
@@ -225,6 +254,11 @@ public partial class UpdateWindow : Window
         StatusText.Text = status;
         DetailText.Text = detail;
         DetailText.Visibility = string.IsNullOrWhiteSpace(detail) ? Visibility.Collapsed : Visibility.Visible;
+        AnimateIn(StatusText);
+        AnimateIn(DetailText);
+
+        CloseButton.IsEnabled = stage != Stage.Installing;
+        CloseButton.Opacity = stage == Stage.Installing ? 0.35 : 1;
 
         PrimaryAction.Visibility = primary is null ? Visibility.Collapsed : Visibility.Visible;
         if (primary is not null) PrimaryAction.Content = primary;
@@ -234,13 +268,15 @@ public partial class UpdateWindow : Window
         if (secondary is not null) SecondaryAction.Content = secondary;
         SecondaryAction.IsEnabled = secondary is not null;
 
-        var showProgress = stage is Stage.Checking or Stage.Downloading;
+        var showProgress = stage is Stage.Checking or Stage.Downloading or Stage.Installing;
         ProgressBox.Visibility = showProgress ? Visibility.Visible : Visibility.Collapsed;
         if (showProgress)
         {
             Bar.IsIndeterminate = indeterminate;
             Bar.Value = 0;
-            ProgressText.Text = stage == Stage.Checking ? L.T("正在获取更新清单…") : L.T("正在连接下载服务器…");
+            ProgressText.Text = stage == Stage.Checking ? L.T("正在获取更新清单…")
+                : stage == Stage.Installing ? L.T("正在准备更新…")
+                : L.T("正在连接下载服务器…");
         }
 
         if (stage is Stage.UpToDate) NotesBox.Visibility = Visibility.Collapsed;

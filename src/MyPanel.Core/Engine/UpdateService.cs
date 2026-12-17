@@ -531,7 +531,8 @@ public sealed class UpdateService
     }
 
     /// <summary>
-    /// 调起安装程序静默升级：/silent 不开窗口，/restart 装完自动重新拉起面板。
+    /// 调起安装程序静默升级：/silent /restart 会显示重新安装动画并自动重新拉起面板；
+    /// /from 把当前版本传给安装器用于展示版本跨度（v2.0.2 → v2.0.3）。
     /// 安装程序会先把同目录下正在运行的 MyPanel 结束掉，所以调用后应及时退出当前进程。
     /// </summary>
     public Process StartInstaller(string installerPath)
@@ -545,6 +546,7 @@ public sealed class UpdateService
         // 让安装程序按注册表里登记的 InstallLocation 自己定位。
         var installDir = InstallDirForUpdate();
         var arguments = "/silent /restart" +
+                        $" /from={CurrentVersion.ToString(3)}" +
                         (installDir is null ? "" : $" /dir=\"{installDir}\"");
         PanelLog.Info($"Starting installer: {installerPath} {arguments}");
         // 安装程序清单要求管理员权限：主面板是普通权限，必须走 ShellExecute 并显式 runas，

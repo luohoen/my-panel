@@ -1075,5 +1075,26 @@ public static class Strings
             "MyPanel will stop all sites and services, then exit and install the new version.\nIt will restart automatically after installation.\n\nContinue?",
         ["新站点"] = "New site",
         ["安装 "] = "Installing ",
+
+        // ---- 重新安装动画（更新安装器窗口 + 客户端过渡状态）----
+        ["正在更新 MyPanel"] = "Updating MyPanel",
+        ["正在重新安装 MyPanel"] = "Reinstalling MyPanel",
+        ["正在准备更新…"] = "Preparing update…",
+        ["正在准备重新安装…"] = "Preparing to reinstall…",
+        ["更新期间站点会暂时停止，完成后自动重新启动。"] =
+            "Sites pause briefly, then restart automatically.",
+        ["正在启动 MyPanel…"] = "Starting MyPanel…",
+        [" 已安装完成"] = " installed",
+        ["正在停止站点与服务，随后自动开始安装…"] =
+            "Stopping sites and services; installation will start automatically.",
+        ["正在启动安装程序…"] = "Starting the installer…",
+        ["正在启动安装程序，如出现权限提示请点「是」…"] =
+            "Starting the installer; click Yes if a permission prompt appears…",
+        ["立即重启并安装"] = "Restart and install",
+        ["安装包已下载并通过校验。点击「立即重启并安装」后将自动停止站点与服务，并显示更新安装动画。"] =
+            "Installer downloaded and verified. Click Restart and install: sites and services stop automatically and the update animation is shown.",
+        ["安装包已不存在"] = "Installer no longer exists",
+        ["请重新下载更新安装包。"] = "Download the update installer again.",
+        ["重新下载"] = "Download again",
     };
 }

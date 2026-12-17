@@ -1,0 +1,146 @@
+<Window x:Class="MyPanel.Setup.UpdateProgressWindow" xmlns:loc="clr-namespace:MyPanel.App.Localization"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="{loc:Loc '正在更新 MyPanel'}" Width="468" SizeToContent="Height"
+        WindowStartupLocation="CenterScreen" ResizeMode="NoResize"
+        WindowStyle="None" AllowsTransparency="True" Background="Transparent"
+        ShowInTaskbar="False" Topmost="True"
+        FontFamily="Microsoft YaHei UI, Segoe UI" UseLayoutRounding="True"
+        TextOptions.TextFormattingMode="Display">
+
+    <!--
+        客户端「检查更新」安装阶段的动画窗口：
+        蓝底白字，旋转进度环 + 呼吸 Logo + 流光进度条；
+        接入 SetupEngine.Install 的真实百分比与阶段文案，装完切对勾并拉起新面板。
+    -->
+    <Window.Resources>
+        <Geometry x:Key="UpdateLogoMark">M8.93,7.33 H23.07 A1.6,1.6 0 0 1 24.67,8.93 V23.07 A1.6,1.6 0 0 1 23.07,24.67 H8.93 A1.6,1.6 0 0 1 7.33,23.07 V8.93 A1.6,1.6 0 0 1 8.93,7.33 Z M7.33,11.33 H24.67 M18.4,11.33 V19 M18.4,19 H24.67</Geometry>
+        <Geometry x:Key="UpdateLogoDot">M20.06,22.3 A1.28,1.28 0 1 0 22.62,22.3 A1.28,1.28 0 1 0 20.06,22.3 Z</Geometry>
+    </Window.Resources>
+
+    <Grid x:Name="Root" Margin="18" Opacity="0" RenderTransformOrigin="0.5,0.5">
+        <Grid.RenderTransform>
+            <ScaleTransform x:Name="RootScale" ScaleX="0.94" ScaleY="0.94" />
+        </Grid.RenderTransform>
+
+        <Border CornerRadius="18">
+            <Border.Effect>
+                <DropShadowEffect BlurRadius="28" ShadowDepth="6" Direction="270" Opacity="0.32" Color="#001A3A" />
+            </Border.Effect>
+            <Border.Background>
+                <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                    <GradientStop Color="#0043B2" Offset="0" />
+                    <GradientStop Color="#0A6FD8" Offset="0.55" />
+                    <GradientStop Color="#0A96F5" Offset="1" />
+                </LinearGradientBrush>
+            </Border.Background>
+
+            <Grid Margin="32,26,32,24">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+
+                <!-- 顶部：Logo + 产品名 + 版本跨度 -->
+                <DockPanel Grid.Row="0">
+                    <Border DockPanel.Dock="Right" CornerRadius="11" Padding="10,5" Background="#24FFFFFF"
+                            VerticalAlignment="Center">
+                        <TextBlock x:Name="VersionText" FontSize="11.5" Foreground="#F2FFFFFF" FontWeight="SemiBold" />
+                    </Border>
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <Border Width="36" Height="36" CornerRadius="10" Background="#26FFFFFF">
+                            <Viewbox Width="22" Height="22">
+                                <Canvas Width="32" Height="32">
+                                    <Path Data="{StaticResource UpdateLogoMark}" Stroke="White" StrokeThickness="1.9"
+                                          StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" />
+                                    <Path Data="{StaticResource UpdateLogoDot}" Fill="White" />
+                                </Canvas>
+                            </Viewbox>
+                        </Border>
+                        <TextBlock Text="MyPanel" FontSize="15" FontWeight="SemiBold" Foreground="White"
+                                   VerticalAlignment="Center" Margin="10,0,0,0" />
+                    </StackPanel>
+                </DockPanel>
+
+                <!-- 中部动画：旋转进度环 + 呼吸 Logo；完成后切白色对勾 -->
+                <Grid Grid.Row="1" Width="104" Height="104" HorizontalAlignment="Center" Margin="0,18,0,0">
+                    <Ellipse Width="96" Height="96" Stroke="#33FFFFFF" StrokeThickness="5" />
+
+                    <Grid x:Name="Spinner" Width="100" Height="100" RenderTransformOrigin="0.5,0.5">
+                        <Grid.RenderTransform>
+                            <RotateTransform x:Name="SpinnerRotate" />
+                        </Grid.RenderTransform>
+                        <Path Data="M50,4 A46,46 0 0 1 96,50" Stroke="White" StrokeThickness="5"
+                              StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+                        <Path Data="M50,96 A46,46 0 0 1 4,50" Stroke="#66FFFFFF" StrokeThickness="5"
+                              StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+                    </Grid>
+
+                    <Border x:Name="LogoBadge" Width="52" Height="52" CornerRadius="15" Background="White"
+                            RenderTransformOrigin="0.5,0.5">
+                        <Border.RenderTransform>
+                            <ScaleTransform x:Name="LogoScale" ScaleX="1" ScaleY="1" />
+                        </Border.RenderTransform>
+                        <Viewbox Width="27" Height="27">
+                            <Canvas Width="32" Height="32">
+                                <Path Data="{StaticResource UpdateLogoMark}" Stroke="#0F6CBD" StrokeThickness="1.8"
+                                      StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" />
+                                <Path Data="{StaticResource UpdateLogoDot}" Fill="#0F6CBD" />
+                            </Canvas>
+                        </Viewbox>
+                    </Border>
+
+                    <Grid x:Name="DoneBadge" Width="72" Height="72" Visibility="Collapsed"
+                          Opacity="0" RenderTransformOrigin="0.5,0.5">
+                        <Grid.RenderTransform>
+                            <ScaleTransform x:Name="DoneScale" ScaleX="0.4" ScaleY="0.4" />
+                        </Grid.RenderTransform>
+                        <Ellipse Fill="White" />
+                        <Path Data="M22,38 L32,48 L51,27" Stroke="#0F6CBD" StrokeThickness="5.5"
+                              StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" />
+                    </Grid>
+                </Grid>
+
+                <!-- 标题与真实安装阶段 -->
+                <StackPanel Grid.Row="2" Margin="0,16,0,0">
+                    <TextBlock x:Name="TitleText" Text="{loc:Loc '正在重新安装 MyPanel'}" FontSize="21"
+                               FontWeight="SemiBold" Foreground="White" HorizontalAlignment="Center" />
+                    <TextBlock x:Name="PhaseText" Text="{loc:Loc '正在准备更新…'}" FontSize="13"
+                               Foreground="#E6FFFFFF" HorizontalAlignment="Center" TextAlignment="Center"
+                               TextWrapping="Wrap" Margin="0,8,0,0" />
+                </StackPanel>
+
+                <!-- 流光进度条 -->
+                <Grid x:Name="TrackGrid" Grid.Row="3" Height="8" Margin="0,20,0,0" ClipToBounds="True">
+                    <Border CornerRadius="4" Background="#2EFFFFFF" />
+                    <Border x:Name="ProgressFill" Height="8" Width="0" HorizontalAlignment="Left"
+                            CornerRadius="4" Background="White" />
+                    <Border x:Name="Shine" Width="86" Height="8" HorizontalAlignment="Left" Opacity="0.9">
+                        <Border.Background>
+                            <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+                                <GradientStop Color="#00FFFFFF" Offset="0" />
+                                <GradientStop Color="#B3FFFFFF" Offset="0.5" />
+                                <GradientStop Color="#00FFFFFF" Offset="1" />
+                            </LinearGradientBrush>
+                        </Border.Background>
+                        <Border.RenderTransform>
+                            <TranslateTransform x:Name="ShineShift" X="-96" />
+                        </Border.RenderTransform>
+                    </Border>
+                </Grid>
+
+                <!-- 百分比与说明 -->
+                <DockPanel Grid.Row="4" Margin="0,12,0,0">
+                    <TextBlock x:Name="PercentText" DockPanel.Dock="Right" Text="0%" FontSize="13"
+                               FontWeight="SemiBold" Foreground="White" VerticalAlignment="Center" />
+                    <TextBlock x:Name="HintText" Text="{loc:Loc '更新期间站点会暂时停止，完成后自动重新启动。'}"
+                               FontSize="11.5" Foreground="#A6FFFFFF" VerticalAlignment="Center"
+                               TextTrimming="CharacterEllipsis" />
+                </DockPanel>
+            </Grid>
+        </Border>
+    </Grid>
+</Window>
