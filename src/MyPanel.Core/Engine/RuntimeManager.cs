@@ -447,26 +447,25 @@ public sealed partial class RuntimeManager
             var descriptor = RuntimeCatalog.Get(kind);
             progress?.Report($"正在检查 {descriptor.Name} 的版本线（{descriptor.VersionChannel}）…");
 
+            // 只把真正从官方索引拿到的列表写进缓存；在线获取失败时沿用上次缓存，
+            // 不能把过时的内置备用列表当成在线结果覆盖缓存（否则会把「可更新」冲掉）。
+            var online = await RuntimeCatalog.TryFetchVersionsAsync(kind, ct).ConfigureAwait(false);
             IReadOnlyList<string> list;
-            try
+            if (online is { Count: > 0 })
             {
-                list = await RuntimeCatalog.FetchVersionsAsync(kind, ct).ConfigureAwait(false);
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                list = _cfg.CachedVersions(kind) ?? [];
-                PanelLog.Warn($"{descriptor.Name} update check failed; using local cache: {ex.Message}");
-            }
-
-            versions[kind] = list;
-            if (list.Count > 0)
-            {
+                list = online;
                 lock (_instanceGate)
                 {
                     _cfg.SetCachedVersions(kind, list);
                     _save();
                 }
             }
+            else
+            {
+                list = _cfg.CachedVersions(kind) ?? [];
+                PanelLog.Warn($"{descriptor.Name} update check failed; using local cache");
+            }
+            versions[kind] = list;
         }
 
         return RuntimeUpdatePlanner.Plan(instances,
@@ -491,24 +490,22 @@ public sealed partial class RuntimeManager
             return new RuntimeUpdateInfo(instance.Kind, instance.Version, null, line);
 
         progress?.Report($"正在检查 {descriptor.Name} 的官方版本列表…");
+        // 只缓存真正从官方索引拿到的列表；在线失败就沿用上次缓存，绝不拿内置备用列表覆盖。
+        var online = await RuntimeCatalog.TryFetchVersionsAsync(instance.Kind, ct).ConfigureAwait(false);
         IReadOnlyList<string> list;
-        try
+        if (online is { Count: > 0 })
         {
-            list = await RuntimeCatalog.FetchVersionsAsync(instance.Kind, ct).ConfigureAwait(false);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            list = _cfg.CachedVersions(instance.Kind) ?? [];
-            PanelLog.Warn($"{descriptor.Name} update check failed; using local cache: {ex.Message}");
-        }
-
-        if (list.Count > 0)
-        {
+            list = online;
             lock (_instanceGate)
             {
                 _cfg.SetCachedVersions(instance.Kind, list);
                 _save();
             }
+        }
+        else
+        {
+            list = _cfg.CachedVersions(instance.Kind) ?? [];
+            PanelLog.Warn($"{descriptor.Name} update check failed; using local cache");
         }
         return new RuntimeUpdateInfo(instance.Kind, instance.Version,
             RuntimeVersionRules.LatestCompatible(instance.Version, list), line);

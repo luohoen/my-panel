@@ -130,7 +130,16 @@ public sealed class RuntimesViewModel : ObservableObject
             var channel = Selected.Descriptor.VersionChannel;
             Busy = true;
             ProgressMessage = $"正在获取 {name} 最新官方版本（{channel}）…";
-            var list = await RuntimeCatalog.FetchVersionsAsync(kind);
+            var online = await RuntimeCatalog.TryFetchVersionsAsync(kind);
+            if (online is not { Count: > 0 })
+            {
+                // 在线获取失败：保留当前列表（上次缓存或内置列表），不要把备用列表当成
+                // 在线结果写进缓存并刷新时间戳。
+                Busy = false;
+                ProgressMessage = "获取在线版本列表失败，已保留当前版本列表；请检查网络后重试";
+                return;
+            }
+            IReadOnlyList<string> list = online;
             VersionsByKind[kind] = new ObservableCollection<string>(list);
             Versions.ReplaceWith(list);
             if (list.Count > 0) VersionText = list[0];

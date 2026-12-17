@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Net.Http;
+using MyPanel.Core.Engine;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
@@ -165,14 +166,14 @@ public static partial class RuntimeCatalog
             {
                 Kind = RuntimeKind.MongoDB, Category = RuntimeCategory.Database, Service = ServiceKind.MongoDB,
                 Name = "MongoDB", Description = "MongoDB Community Server（官方 Windows x64 免安装 zip）",
-                DefaultVersion = "9.0.8", VersionChannel = "仅稳定版（随面板更新）",
+                DefaultVersion = "9.0.8", VersionChannel = "仅稳定版（官方版本索引）",
                 UrlTemplate = "https://fastdl.mongodb.org/windows/mongodb-windows-x86_64-{version}.zip",
                 Executable = @"bin\mongod.exe", VersionArguments = "--version",
                 Homepage = "https://www.mongodb.com/try/download/community",
                 Note = "官方 zip 解压即用；首次启动自动建数据目录并初始化，面板托管启动/停止。"
                        + "不需要单独安装 MongoDB Shell，装好即可用 mongod。",
                 ProbeDirectories = [@"C:\Program Files\MongoDB", @"C:\mongodb"],
-                FallbackVersions = ["9.0.8", "8.0.38", "7.0.48"]
+                FallbackVersions = ["9.0.9", "8.3.18", "8.0.40", "7.0.50"]
             },
             new()
             {
@@ -241,7 +242,7 @@ public static partial class RuntimeCatalog
                 Kind = RuntimeKind.Maven, Category = RuntimeCategory.Tool,
                 Name = "Maven", Description = "Apache Maven（Java 依赖管理与构建工具）",
                 DefaultVersion = "3.10.1", VersionChannel = "仅稳定版",
-                UrlTemplate = "https://archive.apache.org/dist/maven/maven-3/{version}/binaries/apache-maven-{version}-bin.zip",
+                UrlTemplate = "https://archive.apache.org/dist/maven/maven-{major}/{version}/binaries/apache-maven-{version}-bin.zip",
                 Executable = @"bin\mvn.cmd", VersionArguments = "-version",
                 Homepage = "https://maven.apache.org/",
                 Note = "安装前面板必须已装 Java JDK；安装后自动把 JAVA_HOME 指向面板当前默认 JDK。"
@@ -294,7 +295,7 @@ public static partial class RuntimeCatalog
                 Kind = RuntimeKind.Tomcat, Category = RuntimeCategory.WebServer,
                 Name = "Tomcat", Description = "Apache Tomcat（官方 Windows x64 免安装 zip）",
                 DefaultVersion = "9.0.112", VersionChannel = "仅稳定版",
-                UrlTemplate = "https://archive.apache.org/dist/tomcat/tomcat-9/v{version}/bin/apache-tomcat-{version}-windows-x64.zip",
+                UrlTemplate = "https://archive.apache.org/dist/tomcat/tomcat-{major}/v{version}/bin/apache-tomcat-{version}-windows-x64.zip",
                 Executable = @"bin\catalina.bat", VersionArguments = "version",
                 Homepage = "https://tomcat.apache.org/download-90.cgi",
                 Note = "官方 Windows x64 压缩包，解压即用；需要 Java JDK，建议先在语言里安装 Java。"
@@ -402,7 +403,8 @@ public static partial class RuntimeCatalog
         var url = d.UrlTemplate
             .Replace("{tag}", "v" + version.TrimStart('v', 'V'), StringComparison.Ordinal)
             .Replace("{version}", version.TrimStart('v', 'V'), StringComparison.Ordinal)
-            .Replace("{branch}", BranchOf(version), StringComparison.Ordinal);
+            .Replace("{branch}", BranchOf(version), StringComparison.Ordinal)
+            .Replace("{major}", MajorOf(version), StringComparison.Ordinal);
         return GuessArchive(url, d);
     }
 
@@ -410,6 +412,13 @@ public static partial class RuntimeCatalog
     {
         var parts = version.Split('.');
         return parts.Length >= 2 ? $"{parts[0]}.{parts[1]}" : "8.0";
+    }
+
+    /// <summary>大版本号：Maven / Tomcat 的官方归档目录按大版本分（maven-3 / maven-4、tomcat-9 / tomcat-10 / tomcat-11）。</summary>
+    private static string MajorOf(string version)
+    {
+        var parts = version.TrimStart('v', 'V').Split('.');
+        return parts.Length > 0 ? parts[0] : "";
     }
 
     private static DownloadSource GuessArchive(string url, RuntimeDescriptor d)
@@ -441,7 +450,9 @@ public static partial class RuntimeCatalog
                 if (branch.Value.ValueKind != JsonValueKind.Object) continue;
                 if (!branch.Value.TryGetProperty("version", out var ver)) continue;
                 var branchVersion = ver.GetString() ?? "";
-                if (!branchVersion.Equals(version, StringComparison.OrdinalIgnoreCase)) continue;
+                // releases.json 的版本号不带构建后缀，而内置列表可能写成 8.5.12-1；
+                // 用版本比较判定相等，避免精确字符串比较失败后解析不到下载地址。
+                if (RuntimeVersionRules.Compare(branchVersion, version) != 0) continue;
 
                 JsonElement? chosen = null;
                 foreach (var preferred in new[] { "nts-vs17-x64", "nts-vs16-x64", "nts-vc15-x64" })
@@ -517,13 +528,33 @@ public static partial class RuntimeCatalog
         return LatestPerMinor(versions, 4);
     }
 
-    /// <summary>Maven 稳定版：Apache 归档目录列出全部 3.x 版本。</summary>
+    /// <summary>Maven 稳定版：Apache 归档按大版本分目录（maven-3 / maven-4 …），全部遍历。</summary>
     private static async Task<List<string>> FetchMavenStableAsync(HttpClient http, CancellationToken ct)
     {
-        var html = await http.GetStringAsync("https://archive.apache.org/dist/maven/maven-3/", ct).ConfigureAwait(false);
-        var versions = System.Text.RegularExpressions.Regex.Matches(html, @"href=""(\d+\.\d+\.\d+)/""")
-            .Select(m => m.Groups[1].Value).ToList();
-        return LatestPerMinor(versions, 4);
+        var index = await http.GetStringAsync("https://archive.apache.org/dist/maven/", ct).ConfigureAwait(false);
+        var majors = Regex.Matches(index, @"href=""maven-(\d+)/""")
+            .Select(m => int.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture))
+            .Where(m => m >= 3)
+            .Distinct()
+            .OrderByDescending(m => m)
+            .ToList();
+        var versions = new List<string>();
+        foreach (var major in majors)
+        {
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                var html = await http.GetStringAsync(
+                    $"https://archive.apache.org/dist/maven/maven-{major}/", ct).ConfigureAwait(false);
+                versions.AddRange(Regex.Matches(html, @"href=""(\d+\.\d+\.\d+)/""")
+                    .Select(m => m.Groups[1].Value));
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                Infrastructure.PanelLog.Warn($"Failed to list Maven {major} versions: {ex.Message}");
+            }
+        }
+        return LatestPerMinor(versions, 6);
     }
 
     /// <summary>Git for Windows 稳定版：tag 形如 v2.56.1.windows.1，只取前面的语义版本。</summary>
@@ -571,13 +602,33 @@ public static partial class RuntimeCatalog
         return LatestPerMinor(versions, 4);
     }
 
-    /// <summary>Tomcat：Apache 归档目录列出全部 9.x 版本。</summary>
+    /// <summary>Tomcat：Apache 归档按大版本分目录（tomcat-9 / tomcat-10 / tomcat-11 …），全部遍历。</summary>
     private static async Task<List<string>> FetchTomcatStableAsync(HttpClient http, CancellationToken ct)
     {
-        var html = await http.GetStringAsync("https://archive.apache.org/dist/tomcat/tomcat-9/", ct).ConfigureAwait(false);
-        var versions = System.Text.RegularExpressions.Regex.Matches(html, @"href=""v(9\.0\.\d+)/""")
-            .Select(m => m.Groups[1].Value).ToList();
-        return LatestPerMinor(versions, 4);
+        var index = await http.GetStringAsync("https://archive.apache.org/dist/tomcat/", ct).ConfigureAwait(false);
+        var majors = Regex.Matches(index, @"href=""tomcat-(\d+)/""")
+            .Select(m => int.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture))
+            .Where(m => m >= 9)
+            .Distinct()
+            .OrderByDescending(m => m)
+            .ToList();
+        var versions = new List<string>();
+        foreach (var major in majors)
+        {
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                var html = await http.GetStringAsync(
+                    $"https://archive.apache.org/dist/tomcat/tomcat-{major}/", ct).ConfigureAwait(false);
+                versions.AddRange(Regex.Matches(html, @"href=""v(\d+\.\d+\.\d+)/""")
+                    .Select(m => m.Groups[1].Value));
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                Infrastructure.PanelLog.Warn($"Failed to list Tomcat {major} versions: {ex.Message}");
+            }
+        }
+        return LatestPerMinor(versions, 6);
     }
 
     /// <summary>.NET：官方 releases-index.json，只取受支持通道的最新 SDK。</summary>
@@ -599,12 +650,34 @@ public static partial class RuntimeCatalog
     }
 
     /// <summary>
-    /// MongoDB：官方下载页是 JS 渲染、体积大（十几 MB），实时请求会让「获取版本」卡几分钟；
-    /// 且没有公开的轻量版本索引 API。这里用静态稳定版列表，随面板发版更新，
-    /// 下载地址是稳定的 fastdl 模板（/windows/ 路径），保证点下载不会 404。
+    /// MongoDB：官方 downloads.mongodb.org/current.json 是轻量版本索引（几百 KB），
+    /// 列出各受支持版本线的当前补丁与 Windows x64 下载地址。在线读取后新补丁 / 新大版本
+    /// 发布即可自动发现，不再靠写死的静态列表；只保留有 Windows x64 社区版（base）zip 的版本。
     /// </summary>
-    private static Task<List<string>> FetchMongoDBStableAsync(HttpClient http, CancellationToken ct) =>
-        Task.FromResult(new List<string> { "9.0.8", "8.0.38", "7.0.48", "6.0.30" });
+    private static async Task<List<string>> FetchMongoDBStableAsync(HttpClient http, CancellationToken ct)
+    {
+        var json = await http.GetStringAsync("https://downloads.mongodb.org/current.json", ct).ConfigureAwait(false);
+        using var doc = JsonDocument.Parse(json);
+        var candidates = new List<string>();
+        foreach (var item in doc.RootElement.GetProperty("versions").EnumerateArray())
+        {
+            var v = item.TryGetProperty("version", out var ver) ? ver.GetString() ?? "" : "";
+            if (v.Length == 0 || !IsStable(v)) continue;
+            if (item.TryGetProperty("production_release", out var prod) &&
+                prod.ValueKind == JsonValueKind.False) continue;
+            var hasWindowsBase = item.TryGetProperty("downloads", out var downloads) &&
+                downloads.EnumerateArray().Any(dl =>
+                    (dl.TryGetProperty("target", out var target) ? target.GetString() : null) == "windows" &&
+                    (dl.TryGetProperty("arch", out var arch) ? arch.GetString() : null) == "x86_64" &&
+                    (dl.TryGetProperty("edition", out var edition) ? edition.GetString() : null) == "base" &&
+                    dl.TryGetProperty("archive", out var archive) &&
+                    archive.TryGetProperty("url", out var url) &&
+                    !string.IsNullOrWhiteSpace(url.GetString()));
+            if (!hasWindowsBase) continue;
+            candidates.Add(v);
+        }
+        return LatestPerMinor(candidates, 8);
+    }
 
     /// <summary>Ruby：RubyInstaller GitHub releases 的 tag 带 RubyInstaller- 前缀。</summary>
     private static async Task<List<string>> FetchRubyStableAsync(HttpClient http, CancellationToken ct)
@@ -781,6 +854,19 @@ public static partial class RuntimeCatalog
     /// </summary>
     public static async Task<IReadOnlyList<string>> FetchVersionsAsync(RuntimeKind kind, CancellationToken ct = default)
     {
+        var online = await TryFetchVersionsAsync(kind, ct).ConfigureAwait(false);
+        if (online is { Count: > 0 }) return online;
+        var d = Get(kind);
+        return d.FallbackVersions.Length > 0 ? d.FallbackVersions : [d.DefaultVersion];
+    }
+
+    /// <summary>
+    /// 只从官方索引在线获取版本列表；网络 / 解析失败返回 null（不回退内置列表）。
+    /// 更新检查与「获取最新版本」用它区分「真的拿到了在线列表」和「只是内置兜底」，
+    /// 避免把过时的内置备用列表当成在线结果写进缓存。
+    /// </summary>
+    public static async Task<IReadOnlyList<string>?> TryFetchVersionsAsync(RuntimeKind kind, CancellationToken ct = default)
+    {
         var d = Get(kind);
         try
         {
@@ -811,16 +897,23 @@ public static partial class RuntimeCatalog
                 RuntimeKind.MongoDB => await FetchMongoDBStableAsync(http, ct).ConfigureAwait(false),
                 _ => []
             };
-            if (list.Count > 0) return list;
+            return list.Count > 0 ? list : null;
         }
         catch (Exception ex)
         {
             Infrastructure.PanelLog.Warn($"Failed to fetch online version list for {d.Name}: {ex.Message}");
+            return null;
         }
-        return d.FallbackVersions.Length > 0 ? d.FallbackVersions : [d.DefaultVersion];
     }
 
     private static bool IsStable(string version) => !PrereleaseRegex().IsMatch(version);
+
+    /// <summary>
+    /// 版本从新到旧排序。统一走 RuntimeVersionRules.Compare（按段补 0 比较），
+    /// 不能用「把数字拼成一个整数」的旧做法：5.0.14 与 4.0.14.2 这种位数不同会排反。
+    /// </summary>
+    private static readonly IComparer<string> VersionDescending =
+        Comparer<string>.Create(static (a, b) => RuntimeVersionRules.Compare(b, a));
 
     /// <summary>同一 minor 只保留最新补丁，版本从新到旧。</summary>
     private static List<string> LatestPerMinor(IEnumerable<string> versions, int take)
@@ -829,7 +922,7 @@ public static partial class RuntimeCatalog
         var ordered = versions
             .Where(v => !string.IsNullOrWhiteSpace(v) && IsStable(v))
             .Distinct(StringComparer.Ordinal)
-            .OrderByDescending(v => VersionKey(v))
+            .OrderBy(v => v, VersionDescending)
             .ThenByDescending(v => v, StringComparer.Ordinal);
         var result = new List<string>();
         foreach (var v in ordered)
@@ -850,7 +943,7 @@ public static partial class RuntimeCatalog
         var ordered = versions
             .Where(v => !string.IsNullOrWhiteSpace(v) && IsStable(v))
             .Distinct(StringComparer.Ordinal)
-            .OrderByDescending(v => VersionKey(v));
+            .OrderBy(v => v, VersionDescending);
         var result = new List<string>();
         foreach (var v in ordered)
         {
@@ -877,7 +970,7 @@ public static partial class RuntimeCatalog
             if (!files.EnumerateArray().Any(f => f.GetString() == "win-x64-zip")) continue;
             candidates.Add(v);
         }
-        return LatestPerMajor(candidates, 4);
+        return LatestPerMajor(candidates, 8);
     }
 
     private static async Task<List<string>> FetchGoStableAsync(HttpClient http, CancellationToken ct)
@@ -909,9 +1002,13 @@ public static partial class RuntimeCatalog
             if (branch.Value.ValueKind != JsonValueKind.Object) continue;
             if (!branch.Value.TryGetProperty("version", out var ver)) continue;
             var v = ver.GetString() ?? "";
-            if (!v.StartsWith("8.", StringComparison.Ordinal) || !IsStable(v)) continue;
+            if (!IsStable(v)) continue;
             var parts = v.Split('.', '-');
-            if (parts.Length < 2 || !int.TryParse(parts[1], out var minor) || minor < 2) continue;
+            if (parts.Length < 2 || !int.TryParse(parts[0], out var major) ||
+                !int.TryParse(parts[1], out var minor)) continue;
+            // 只排除过时的 8.0 / 8.1 与更老的 7.x：未来 PHP 9.0 / 10.x 这类新大版本要能自动纳入，
+            // 不能写死 8.x，否则官方发了大版本面板永远看不到。
+            if (major < 8 || (major == 8 && minor < 2)) continue;
             // 必须真有 Windows x64 NTS 构建
             if (!branch.Value.EnumerateObject().Any(p =>
                     p.Name.StartsWith("nts-", StringComparison.Ordinal) && p.Name.Contains("x64"))) continue;
@@ -925,7 +1022,7 @@ public static partial class RuntimeCatalog
         var html = await http.GetStringAsync("https://www.python.org/ftp/python/", ct).ConfigureAwait(false);
         var candidates = PythonVersionRegex().Matches(html)
             .Select(m => m.Groups[1].Value)
-            .Where(v => v.StartsWith("3.", StringComparison.Ordinal) && IsStable(v))
+            .Where(v => IsStable(v) && int.TryParse(v.Split('.')[0], out var major) && major >= 3)
             // python.org 会提前放出 alpha 版本的目录（如 3.16.0 里只有 Python-3.16.0a1.tar.xz），
             // 目录名本身不含 alpha 字样，IsStable 拦不住。必须验证 embeddable zip 真的存在，
             // 否则用户点下载会 404。只检查每个 minor 的最新版本，避免大量 HEAD 请求。
@@ -994,7 +1091,7 @@ public static partial class RuntimeCatalog
             candidates.Add(tag);
         }
         return candidates.Distinct(StringComparer.Ordinal)
-            .OrderByDescending(v => VersionKey(v))
+            .OrderBy(v => v, VersionDescending)
             .Take(5)
             .ToList();
     }
@@ -1008,7 +1105,7 @@ public static partial class RuntimeCatalog
             .Select(m => m.Groups[1].Value)
             .ToList();
         return candidates.Distinct(StringComparer.Ordinal)
-            .OrderByDescending(v => VersionKey(v))
+            .OrderBy(v => v, VersionDescending)
             .Take(5)
             .ToList();
     }
@@ -1026,7 +1123,7 @@ public static partial class RuntimeCatalog
             if (major.Length == 0 || minor.Length == 0) continue;
             candidates.Add($"{major}.{minor}");
         }
-        return candidates.OrderByDescending(v => VersionKey(v)).Take(6).ToList();
+        return candidates.OrderBy(v => v, VersionDescending).Take(6).ToList();
     }
 
     private static async Task<List<string>> FetchDbxStableAsync(HttpClient http, CancellationToken ct)
@@ -1068,7 +1165,7 @@ public static partial class RuntimeCatalog
             result.Add(tag);
         }
         return result.Distinct(StringComparer.Ordinal)
-            .OrderByDescending(v => VersionKey(v)).Take(8).ToList();
+            .OrderBy(v => v, VersionDescending).Take(8).ToList();
     }
 
     /// <summary>VS Code 官方稳定版列表（新 → 旧）。</summary>
@@ -1086,14 +1183,6 @@ public static partial class RuntimeCatalog
             if (result.Count >= 12) break;
         }
         return result;
-    }
-
-    private static long VersionKey(string v)
-    {
-        var nums = Regex.Matches(v, @"\d+").Select(m => long.Parse(m.Value, CultureInfo.InvariantCulture)).ToArray();
-        long key = 0;
-        for (var i = 0; i < Math.Min(nums.Length, 4); i++) key = key * 1000 + nums[i];
-        return key;
     }
 
     [GeneratedRegex(@"href=""(\d+\.\d+\.\d+)/""", RegexOptions.IgnoreCase)]

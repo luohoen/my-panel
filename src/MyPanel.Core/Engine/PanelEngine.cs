@@ -501,65 +501,96 @@ public sealed class PanelEngine
         var wasDefault = Runtimes.IsPathVersion(current) ||
             string.Equals(Config.ActiveVersion(current.Kind), oldVersion, StringComparison.OrdinalIgnoreCase);
 
-        // 先安装新版；失败会抛异常，此时不触碰任何站点和旧版本
-        var installed = await Runtimes.UpdateAsync(current, targetVersion, progress, ct).ConfigureAwait(false);
+        // 服务类（Nginx / Redis / MySQL / PostgreSQL / MongoDB）更新前必须先停掉旧进程：
+        // 否则旧版本 exe / dll 被占用，删旧目录会失败，旧进程还会继续占着端口跑旧版。
+        var serviceKind = ServiceCatalog.For(current.Kind);
+        var serviceWasRunning = serviceKind is { } runningKind && ServiceState(runningKind) == RunState.Running;
 
-        // 绑定旧版本的站点（所有语言）迁到新版；绑定为空、随默认的站点只需重启、不改版本号
-        var explicitSites = Config.Sites.Where(s =>
-            RuntimeKindOf(s) == current.Kind &&
-            !string.IsNullOrWhiteSpace(s.RuntimeVersion) &&
-            s.RuntimeVersion.Equals(oldVersion, StringComparison.OrdinalIgnoreCase)).ToList();
-        var autoSites = wasDefault
-            ? Config.Sites.Where(s => RuntimeKindOf(s) == current.Kind &&
-                string.IsNullOrWhiteSpace(s.RuntimeVersion)).ToList()
-            : new List<SiteDefinition>();
-        var restart = explicitSites.Concat(autoSites).Where(s => SiteState(s) == RunState.Running).ToList();
-
-        foreach (var site in restart)
-            await StopSiteAsync(site, ct).ConfigureAwait(false);
-
-        foreach (var site in explicitSites)
-            site.RuntimeVersion = installed.Version;
-
-        NormalizePhpPorts();
-        NormalizeSitePorts();
-        Save();
-        RegenerateNginx();
-        SyncHosts();
-
-        // 旧版本的 CGI 必须停掉，否则 Windows 下旧目录里的 exe / dll 被占用会导致删除或复制失败
-        if (current.Kind == RuntimeKind.Php && GetProcess(PhpKey(oldVersion)) is { } oldCgi)
-        {
-            await oldCgi.StopAsync(ct).ConfigureAwait(false);
-            lock (_gate) _ports.Remove(PhpKey(oldVersion));
-        }
-
-        // 用户包同步（PHP 扩展 / Python pip 包 / Node 全局 npm 包 / Rust 工具链缓存）：
-        // 必须在旧进程停掉之后、新版站点启动之前完成。失败只记录警告不中断更新——
-        // 站点已经迁到新版，旧版仍会按流程删除，用户可以在新版上重装；结果会显示在完成提示里。
-        LastPackageSyncMessage = "";
         try
         {
-            LastPackageSyncMessage = RuntimePackageMigrator.Migrate(current, installed, PhpExtensions, progress);
-            if (!string.IsNullOrWhiteSpace(LastPackageSyncMessage))
+            if (serviceWasRunning)
+                await StopServiceAsync(serviceKind!.Value, ct).ConfigureAwait(false);
+
+            // 先安装新版；失败会抛异常，此时不触碰任何站点和旧版本
+            var installed = await Runtimes.UpdateAsync(current, targetVersion, progress, ct).ConfigureAwait(false);
+
+            // 绑定旧版本的站点（所有语言）迁到新版；绑定为空、随默认的站点只需重启、不改版本号
+            var explicitSites = Config.Sites.Where(s =>
+                RuntimeKindOf(s) == current.Kind &&
+                !string.IsNullOrWhiteSpace(s.RuntimeVersion) &&
+                s.RuntimeVersion.Equals(oldVersion, StringComparison.OrdinalIgnoreCase)).ToList();
+            var autoSites = wasDefault
+                ? Config.Sites.Where(s => RuntimeKindOf(s) == current.Kind &&
+                    string.IsNullOrWhiteSpace(s.RuntimeVersion)).ToList()
+                : new List<SiteDefinition>();
+            var restart = explicitSites.Concat(autoSites).Where(s => SiteState(s) == RunState.Running).ToList();
+
+            foreach (var site in restart)
+                await StopSiteAsync(site, ct).ConfigureAwait(false);
+
+            foreach (var site in explicitSites)
+                site.RuntimeVersion = installed.Version;
+
+            NormalizePhpPorts();
+            NormalizeSitePorts();
+            Save();
+            RegenerateNginx();
+            SyncHosts();
+
+            // 旧版本的 CGI 必须停掉，否则 Windows 下旧目录里的 exe / dll 被占用会导致删除或复制失败
+            if (current.Kind == RuntimeKind.Php && GetProcess(PhpKey(oldVersion)) is { } oldCgi)
+            {
+                await oldCgi.StopAsync(ct).ConfigureAwait(false);
+                lock (_gate) _ports.Remove(PhpKey(oldVersion));
+            }
+
+            // 用户包同步（PHP 扩展 / Python pip 包 / Node 全局 npm 包 / Rust 工具链缓存）：
+            // 必须在旧进程停掉之后、新版站点启动之前完成。失败只记录警告不中断更新——
+            // 站点已经迁到新版，旧版仍会按流程删除，用户可以在新版上重装；结果会显示在完成提示里。
+            LastPackageSyncMessage = "";
+            try
+            {
+                LastPackageSyncMessage = RuntimePackageMigrator.Migrate(current, installed, PhpExtensions, progress);
+                if (!string.IsNullOrWhiteSpace(LastPackageSyncMessage))
+                    progress?.Report(new InstallProgress { Message = LastPackageSyncMessage });
+            }
+            catch (Exception ex)
+            {
+                LastPackageSyncMessage = $"包同步失败：{ex.Message}";
+                PanelLog.Warn($"{current.Kind} user package sync failed ({oldVersion} → {installed.Version}): {ex.Message}");
                 progress?.Report(new InstallProgress { Message = LastPackageSyncMessage });
+            }
+
+            foreach (var site in restart)
+                await StartSiteAsync(site, ct).ConfigureAwait(false);
+
+            // 删除旧版本实例与目录；PATH 已由更新流程切到新版，这里只清旧目录残留
+            var removed = Runtimes.Remove(current);
+            if (!removed.Ok) PanelLog.Warn($"Failed to fully remove old version {oldVersion} after update: {removed.Message}");
+
+            // 更新前在跑的服务用新版本重新启动（启动失败只记日志，不把已完成的更新当失败）
+            if (serviceWasRunning)
+            {
+                if (!await StartServiceAsync(serviceKind!.Value, ct).ConfigureAwait(false))
+                    PanelLog.Warn($"Failed to restart {current.Kind} service after update: {LastError}");
+            }
+
+            await RefreshAsync(ct).ConfigureAwait(false);
+            return installed;
         }
-        catch (Exception ex)
+        catch
         {
-            LastPackageSyncMessage = $"包同步失败：{ex.Message}";
-            PanelLog.Warn($"{current.Kind} user package sync failed ({oldVersion} → {installed.Version}): {ex.Message}");
-            progress?.Report(new InstallProgress { Message = LastPackageSyncMessage });
+            // 安装失败或中途异常：把原先在跑的服务用旧版本重新拉起来
+            if (serviceWasRunning && ServiceState(serviceKind!.Value) != RunState.Running)
+            {
+                try { await StartServiceAsync(serviceKind!.Value, ct).ConfigureAwait(false); }
+                catch (Exception ex)
+                {
+                    PanelLog.Warn($"Failed to restart {current.Kind} service after update failure: {ex.Message}");
+                }
+            }
+            throw;
         }
-
-        foreach (var site in restart)
-            await StartSiteAsync(site, ct).ConfigureAwait(false);
-
-        // 删除旧版本实例与目录；PATH 已由更新流程切到新版，这里只清旧目录残留
-        var removed = Runtimes.Remove(current);
-        if (!removed.Ok) PanelLog.Warn($"Failed to fully remove old version {oldVersion} after update: {removed.Message}");
-
-        await RefreshAsync(ct).ConfigureAwait(false);
-        return installed;
     }
 
     public async Task DeleteSiteAsync(SiteDefinition site)

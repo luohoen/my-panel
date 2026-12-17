@@ -658,6 +658,8 @@ public static class Strings
         ["已读回规则文件，保存站点后生效。"] = "Rules file reloaded; takes effect after saving the site.",
         ["异常"] = "Error",
         ["当前为内置版本列表 · 点「获取最新版本」拉取官方版本并保存"] = "Built-in version list · click Fetch latest to pull and save official versions",
+        ["获取在线版本列表失败，已保留当前版本列表；请检查网络后重试"] = "Failed to fetch the online version list; the current list is kept. Check your network and try again.",
+        ["仅稳定版（官方版本索引）"] = "Stable only (official version index)",
         ["当前默认版本 · 已写入用户 + 系统 PATH"] = "Current default · written to user + system PATH",
         ["我的站点"] = "My sites",
         ["打开目录失败："] = "Failed to open folder: ",
