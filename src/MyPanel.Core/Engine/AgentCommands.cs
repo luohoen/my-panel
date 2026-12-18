@@ -107,7 +107,7 @@ public static class AgentCommands
             "runtime_install" => RuntimeInstall(engine, p),
             "runtime_set_default" => Task.FromResult(RuntimeSetDefault(engine, p)),
             "runtime_update" => RuntimeUpdate(engine, p),
-            "runtime_remove" => Task.FromResult(RuntimeRemove(engine, p)),
+            "runtime_remove" => RuntimeRemove(engine, p),
             "check_updates" => CheckUpdates(engine),
             _ => Task.FromResult(Fail($"未知方法：{method}。可用方法见 tools/list。"))
         };
@@ -316,7 +316,7 @@ public static class AgentCommands
         catch (Exception ex) { return Fail("更新失败：" + ex.Message); }
     }
 
-    private static JsonObject RuntimeRemove(PanelEngine engine, JsonObject p)
+    private static async Task<JsonObject> RuntimeRemove(PanelEngine engine, JsonObject p)
     {
         if (!TryParseKind(Str(p, "kind"), out var kind))
             return Fail("kind 无效：" + Str(p, "kind"));
@@ -325,7 +325,7 @@ public static class AgentCommands
             r.Kind == kind && string.Equals(r.Version, version, StringComparison.OrdinalIgnoreCase));
         if (instance is null) return Fail($"未安装 {kind} {version}");
         if (!Confirm(p)) return Fail($"确认删除 {instance.DisplayName} 请传 confirm=true");
-        var result = engine.Runtimes.Remove(instance);
+        var result = await engine.RemoveRuntimeAsync(instance).ConfigureAwait(false);
         return result.Ok ? Ok($"已删除 {instance.DisplayName}") : Fail("删除失败：" + result.Message);
     }
 

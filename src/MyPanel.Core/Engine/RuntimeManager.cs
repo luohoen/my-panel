@@ -39,6 +39,10 @@ public sealed partial class RuntimeManager
     // 否则两个线程同时 Add / RemoveAll 会丢实例（表现为「第二个版本装完却没登记」）
     private readonly object _instanceGate = new();
 
+    /// <summary>按数字段比较版本，不能按字符串排序（否则 3.9 会排在 3.15 前面、8 会排在 21 前面）。</summary>
+    private static readonly IComparer<string> VersionComparer =
+        Comparer<string>.Create(static (a, b) => RuntimeVersionRules.Compare(a, b));
+
     public event Action? Changed;
 
     public RuntimeManager(PanelPaths paths, PanelConfig cfg, Action save)
@@ -59,7 +63,7 @@ public sealed partial class RuntimeManager
             var exact = candidates.FirstOrDefault(r => r.Version.Equals(version, StringComparison.OrdinalIgnoreCase));
             if (exact is not null) return exact;
         }
-        return candidates.OrderByDescending(r => r.Version, StringComparer.OrdinalIgnoreCase).FirstOrDefault();
+        return candidates.OrderByDescending(r => r.Version, VersionComparer).FirstOrDefault();
     }
 
     public string? ResolveExecutable(RuntimeKind kind, string? version = null) => Resolve(kind, version)?.ExecutablePath;
@@ -124,27 +128,72 @@ public sealed partial class RuntimeManager
             _cfg.SetPathVersion(instance.Kind, instance.Version);
             _save();
         }
-        // Maven 依赖 JAVA_HOME：切换默认 JDK 时跟着指向新目录，命令行始终可用
-        if (instance.Kind == RuntimeKind.Java && _cfg.Runtimes.Any(r => r.Kind == RuntimeKind.Maven))
-            UserEnvironmentPath.SetVariable("JAVA_HOME", RootOf(instance));
+        // JAVA_HOME / CATALINA_HOME 是全局单值：默认版本切换时同步指向新目录，
+        // Maven / Tomcat 等依赖它的工具命令行始终可用；不再要求必须先装过 Maven 才写。
+        if (instance.Kind == RuntimeKind.Java) SyncJavaHome(instance);
+        if (instance.Kind == RuntimeKind.Tomcat) SyncTomcatHome(instance);
         Changed?.Invoke();
         PanelLog.Info($"Default version: {instance.DisplayName} -> {newDir} ({PathResultEn(result)})");
         return result;
+    }
+
+    /// <summary>把 JAVA_HOME 指向该 JDK 根目录（同时更新注册表与当前进程环境）。</summary>
+    private static void SyncJavaHome(RuntimeInstance instance)
+    {
+        if (instance.Kind != RuntimeKind.Java) return;
+        var javaHome = RootOf(instance);
+        if (UserEnvironmentPath.SetVariable("JAVA_HOME", javaHome))
+            PanelLog.Info($"Set JAVA_HOME = {javaHome}");
+        else
+            PanelLog.Warn($"Failed to write JAVA_HOME; Maven / Tomcat may need manual setup. JDK folder: {javaHome}");
+    }
+
+    /// <summary>
+    /// Tomcat 的 startup.bat / catalina.bat 在任意目录下运行时都依赖 CATALINA_HOME，
+    /// 不设置的话新开的终端里直接敲 startup.bat 会报「CATALINA_HOME is not defined correctly」。
+    /// </summary>
+    private static void SyncTomcatHome(RuntimeInstance instance)
+    {
+        if (instance.Kind != RuntimeKind.Tomcat) return;
+        var home = RootOf(instance);
+        if (UserEnvironmentPath.SetVariable("CATALINA_HOME", home))
+            PanelLog.Info($"Set CATALINA_HOME = {home}");
+        else
+            PanelLog.Warn($"Failed to write CATALINA_HOME; Tomcat startup.bat may need manual setup. Folder: {home}");
+    }
+
+    /// <summary>
+    /// 单个实例需要写进 PATH 的附加目录（除可执行文件所在目录外）：
+    /// Python 的 pip / 控制台脚本装在 Scripts 目录，不写进 PATH 的话新终端里找不到 pip 等命令。
+    /// </summary>
+    public static IReadOnlyList<string> ExtraPathDirsOf(RuntimeInstance instance, string runtimeDir)
+    {
+        var dirs = new List<string>();
+        if (instance.Kind == RuntimeKind.Python)
+            dirs.Add(Path.Combine(runtimeDir, "Scripts"));
+        return dirs;
     }
 
     /// <summary>只做 PATH 替换，不改配置：供并发安装时先登记、锁外再写注册表。</summary>
     private PathUpdateResult ApplyPathFor(RuntimeInstance instance, string newDir,
         IReadOnlyList<string>? extraRemoves = null)
     {
+        var adds = new List<string> { newDir };
+        adds.AddRange(ExtraPathDirsOf(instance, RootOf(instance)));
         var removes = PathDirsOf(instance.Kind)
             .Concat(extraRemoves ?? Array.Empty<string>())
-            .Where(d => !string.IsNullOrWhiteSpace(d) && !UserEnvironmentPath.SameEntry(d, newDir))
+            .Where(d => !string.IsNullOrWhiteSpace(d) &&
+                        !adds.Any(a => UserEnvironmentPath.SameEntry(d, a)))
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
-        return UserEnvironmentPath.ReplaceMany(removes, newDir);
+        return UserEnvironmentPath.ReplaceManyDirs(removes, adds);
     }
 
-    /// <summary>把该应用所有版本的目录从用户与系统 PATH 中移除，并清除默认版本记录。</summary>
+    /// <summary>
+    /// 把该应用所有版本的目录从用户与系统 PATH 中移除，并清除默认版本记录。
+    /// 只清 PATH 记录，不改 ActiveVersions：站点/服务仍应继续使用原来的默认版本，
+    /// 不能因为「移出环境变量」就悄悄换成另一个版本。
+    /// </summary>
     public PathUpdateResult ClearPathVersion(RuntimeKind kind, IReadOnlyList<string>? extraRemoves = null)
     {
         var dirs = PathDirsOf(kind)
@@ -156,8 +205,16 @@ public sealed partial class RuntimeManager
         lock (_instanceGate)
         {
             _cfg.SetPathVersion(kind, null);
-            _cfg.ClearActiveVersion(kind);
             _save();
+        }
+        if (kind is RuntimeKind.Java or RuntimeKind.Tomcat)
+        {
+            // 只清面板自己写进去的 JAVA_HOME / CATALINA_HOME；用户原本指向别处的值不要误删
+            var name = kind == RuntimeKind.Java ? "JAVA_HOME" : "CATALINA_HOME";
+            var current = UserEnvironmentPath.GetVariable(name);
+            if (!string.IsNullOrWhiteSpace(current) &&
+                current.Trim().Trim('"').StartsWith(_paths.RuntimesDir, StringComparison.OrdinalIgnoreCase))
+                UserEnvironmentPath.RemoveVariable(name);
         }
         Changed?.Invoke();
         return result;
@@ -178,6 +235,7 @@ public sealed partial class RuntimeManager
                 var exeDir = Path.GetDirectoryName(r.ExecutablePath);
                 if (!string.IsNullOrWhiteSpace(exeDir)) dirs.Add(exeDir);
                 if (!string.IsNullOrWhiteSpace(r.InstallPath)) dirs.Add(r.InstallPath);
+                dirs.AddRange(ExtraPathDirsOf(r, RootOf(r)));
             }
             try
             {
@@ -186,7 +244,7 @@ public sealed partial class RuntimeManager
                     foreach (var versionDir in Directory.EnumerateDirectories(kindDir))
                     {
                         dirs.Add(versionDir);
-                        foreach (var sub in new[] { "bin", Path.Combine("cargo", "bin") })
+                        foreach (var sub in new[] { "bin", "Scripts", Path.Combine("cargo", "bin") })
                         {
                             var candidate = Path.Combine(versionDir, sub);
                             if (Directory.Exists(candidate)) dirs.Add(candidate);
@@ -221,6 +279,7 @@ public sealed partial class RuntimeManager
 
         var root = runtimeDir;
         dirs.Add(root);
+        dirs.AddRange(ExtraPathDirsOf(instance, root));
         foreach (var sub in new[] { "bin", Path.Combine("cargo", "bin") })
             dirs.Add(Path.Combine(root, sub));
         var toolchains = Path.Combine(root, "rustup", "toolchains");
@@ -258,26 +317,43 @@ public sealed partial class RuntimeManager
         string? deleteError = null;
         if (!instance.Imported)
         {
-            try
+            var dir = _paths.RuntimeDir(kind, instance.Version);
+            // 安全约束：只允许删除面板数据目录内的运行时
+            if (dir.StartsWith(_paths.RuntimesDir, StringComparison.OrdinalIgnoreCase) && Directory.Exists(dir))
             {
-                var dir = _paths.RuntimeDir(kind, instance.Version);
-                // 安全约束：只允许删除面板数据目录内的运行时
-                if (dir.StartsWith(_paths.RuntimesDir, StringComparison.OrdinalIgnoreCase) && Directory.Exists(dir))
-                    Directory.Delete(dir, recursive: true);
-            }
-            catch (Exception ex)
-            {
-                deleteError = ex.Message;
-                PanelLog.Warn($"Failed to delete runtime folder: {ex.Message}");
+                // 刚停掉的进程 / 杀毒扫描可能短暂占用文件，重试几次再判定失败
+                for (var attempt = 1; attempt <= 3; attempt++)
+                {
+                    try
+                    {
+                        Directory.Delete(dir, recursive: true);
+                        deleteError = null;
+                        break;
+                    }
+                    catch (Exception ex)
+                    {
+                        deleteError = ex.Message;
+                        PanelLog.Warn($"Failed to delete runtime folder (attempt {attempt}/3): {ex.Message}");
+                        if (attempt < 3) Thread.Sleep(300);
+                    }
+                }
             }
         }
 
         if (wasDefault)
         {
             var next = _cfg.Runtimes.Where(r => r.Kind == kind)
-                .OrderByDescending(r => r.Version, StringComparer.OrdinalIgnoreCase).FirstOrDefault();
+                .OrderByDescending(r => r.Version, VersionComparer).FirstOrDefault();
             if (next is not null) SetDefaultVersion(next, ownedDirs);
-            else ClearPathVersion(kind, ownedDirs);
+            else
+            {
+                ClearPathVersion(kind, ownedDirs);
+                lock (_instanceGate)
+                {
+                    _cfg.ClearActiveVersion(kind);
+                    _save();
+                }
+            }
         }
         else
         {
@@ -318,9 +394,11 @@ public sealed partial class RuntimeManager
         {
             _cfg.Runtimes.RemoveAll(r => r.Kind == kind && r.InstallPath.Equals(root, StringComparison.OrdinalIgnoreCase));
             _cfg.Runtimes.Add(instance);
-            _cfg.SetActiveVersion(kind, instance.Version);
             _save();
         }
+        // 导入的版本默认就是「当前要用的版本」：同步写进 PATH 并更新 JAVA_HOME，
+        // 否则站点/服务用的是它，命令行却仍然找不到。
+        SetDefaultVersion(instance);
         Changed?.Invoke();
         PanelLog.Info($"Imported runtime: {instance.DisplayName} <- {exe}");
         return instance;
@@ -347,9 +425,9 @@ public sealed partial class RuntimeManager
         version = version.Trim();
         if (version.Length == 0) throw new ArgumentException("版本号不能为空", nameof(version));
 
-        // Composer / Maven 只是包管理器，必须先有 PHP / Java 才能运行。
+        // Composer / Maven / Tomcat 只是包管理器或容器，必须先有 PHP / Java 才能运行。
         // 提前拦住，避免装完发现命令行用不了还要用户自己去配。
-        if (kind is RuntimeKind.Composer or RuntimeKind.Maven)
+        if (kind is RuntimeKind.Composer or RuntimeKind.Maven or RuntimeKind.Tomcat)
         {
             var required = kind == RuntimeKind.Composer ? RuntimeKind.Php : RuntimeKind.Java;
             if (Resolve(required)?.ExecutablePath is not { } requiredExe || !File.Exists(requiredExe))
@@ -558,6 +636,9 @@ public sealed partial class RuntimeManager
             Percent = 94
         });
         var tempExtract = Path.Combine(_paths.TempDir, $"{kind}-{PanelPaths.Sanitize(version)}-{Guid.NewGuid():N}");
+        // 先完整解压到临时暂存目录、校验可执行文件存在，再整体替换目标目录：
+        // 覆盖安装同一版本时，即使旧版本目录里有正在运行的进程，也不会把原目录改到一半。
+        var staging = Path.Combine(_paths.TempDir, $"{kind}-{PanelPaths.Sanitize(version)}-stage-{Guid.NewGuid():N}");
         var targetDir = _paths.RuntimeDir(kind, version);
         try
         {
@@ -568,6 +649,16 @@ public sealed partial class RuntimeManager
                     { Message = $"正在安装 Rust {version} 工具链（首次可能需要几分钟）…", Percent = -1 });
                 exe = await InstallRustToolchainAsync(archivePath, version, targetDir, ct)
                     .ConfigureAwait(false);
+            }
+            else if (archive == ArchiveKind.Phar)
+            {
+                // Composer 官方只发 phar：落盘后生成一个调用面板默认 PHP 的 bat，
+                // PATH 指向本目录，命令行里 composer 直接可用
+                Directory.CreateDirectory(targetDir);
+                File.Copy(archivePath, Path.Combine(targetDir, "composer.phar"), overwrite: true);
+                File.WriteAllText(Path.Combine(targetDir, "composer.bat"),
+                    "@echo off\r\nphp \"%~dp0composer.phar\" %*\r\n", new UTF8Encoding(false));
+                exe = Path.Combine(targetDir, "composer.bat");
             }
             else
             {
@@ -582,24 +673,18 @@ public sealed partial class RuntimeManager
                     case ArchiveKind.SevenZip:
                         await Fs.Extract7zAsync(archivePath, tempExtract, ct).ConfigureAwait(false);
                         break;
-                    case ArchiveKind.Phar:
-                        // Composer 官方只发 phar：落盘后生成一个调用面板默认 PHP 的 bat，
-                        // PATH 指向本目录，命令行里 composer 直接可用
-                        Directory.CreateDirectory(targetDir);
-                        File.Copy(archivePath, Path.Combine(targetDir, "composer.phar"), overwrite: true);
-                        File.WriteAllText(Path.Combine(targetDir, "composer.bat"),
-                            "@echo off\r\nphp \"%~dp0composer.phar\" %*\r\n", new UTF8Encoding(false));
-                        break;
                     default:
                         throw new NotSupportedException("暂不支持 .exe 安装包，请使用「导入本地目录」安装已解压的版本。");
                 }
 
-                if (archive != ArchiveKind.Phar)   // phar 已直接落到目标目录，没有中间解压目录
-                    Fs.Flatten(tempExtract, targetDir);
+                Fs.Flatten(tempExtract, staging);
                 var exeName = Path.GetFileName(descriptor.Executable.Replace('/', '\\'));
-                exe = Path.Combine(targetDir, descriptor.Executable.Replace('/', Path.DirectorySeparatorChar));
-                if (!File.Exists(exe)) exe = Fs.FindExecutable(targetDir, exeName)
-                                             ?? throw new FileNotFoundException($"压缩包中未找到 {exeName}", targetDir);
+                var stagedExe = Path.Combine(staging, descriptor.Executable.Replace('/', Path.DirectorySeparatorChar));
+                if (!File.Exists(stagedExe))
+                    stagedExe = Fs.FindExecutable(staging, exeName)
+                                ?? throw new FileNotFoundException($"压缩包中未找到 {exeName}", targetDir);
+                SwapInstallDirectory(staging, targetDir);
+                exe = Path.Combine(targetDir, Path.GetRelativePath(staging, stagedExe));
             }
 
             if (kind == RuntimeKind.Python)
@@ -617,6 +702,7 @@ public sealed partial class RuntimeManager
                     PanelLog.Warn($"Failed to write JAVA_HOME; mvn may need manual setup. JDK folder: {javaHome}");
             }
             if (kind == RuntimeKind.Nginx) EnsureNginxRuntimeFiles(targetDir);
+            if (kind == RuntimeKind.Apache) EnsureApacheRuntimeFiles(targetDir);
             if (descriptor.DesktopApp)
             {
                 var dataDir = ToolLauncher.DataDir(_paths, kind);
@@ -680,6 +766,8 @@ public sealed partial class RuntimeManager
                     }
                     catch (Exception ex) { PanelLog.Warn($"Failed to write environment variables automatically: {ex.Message}"); }
                 }
+                if (instance.Kind == RuntimeKind.Java) SyncJavaHome(instance);
+                if (instance.Kind == RuntimeKind.Tomcat) SyncTomcatHome(instance);
             }
 
             progress.Report(new InstallProgress { Message = $"{descriptor.Name} {version} 安装完成", Percent = 100 });
@@ -689,7 +777,45 @@ public sealed partial class RuntimeManager
         finally
         {
             try { if (Directory.Exists(tempExtract)) Directory.Delete(tempExtract, true); } catch { }
+            try { if (Directory.Exists(staging)) Directory.Delete(staging, true); } catch { }
         }
+    }
+
+    /// <summary>
+    /// 用已经完整解压好的暂存目录替换正式安装目录。
+    /// 旧目录存在时先改名备份再换入新目录，换入失败会把备份改回来；
+    /// 旧目录里有正在运行的进程导致无法改名时直接报错，绝不半覆盖破坏原安装。
+    /// </summary>
+    private void SwapInstallDirectory(string staging, string targetDir)
+    {
+        if (!Directory.Exists(targetDir))
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(targetDir)!);
+            Directory.Move(staging, targetDir);
+            return;
+        }
+        var backup = Path.Combine(_paths.TempDir,
+            "old-" + Path.GetFileName(targetDir) + "-" + Guid.NewGuid().ToString("N")[..8]);
+        try
+        {
+            Directory.Move(targetDir, backup);
+        }
+        catch (Exception ex)
+        {
+            throw new IOException(
+                $"版本目录正在被使用，无法覆盖安装：{targetDir}。请先停止正在使用该版本的服务 / 站点后重试。", ex);
+        }
+        try
+        {
+            Directory.Move(staging, targetDir);
+        }
+        catch
+        {
+            try { if (!Directory.Exists(targetDir)) Directory.Move(backup, targetDir); } catch { }
+            throw;
+        }
+        try { Directory.Delete(backup, true); }
+        catch (Exception ex) { PanelLog.Warn($"Failed to remove old runtime backup {backup}: {ex.Message}"); }
     }
 
     /// <summary>
@@ -927,6 +1053,55 @@ public sealed partial class RuntimeManager
         }
     }
 
+    /// <summary>
+    /// Apache Lounge 的 httpd.conf 默认把 ServerRoot 写死成 c:/Apache24、监听 80 端口：
+    /// 解压到面板目录后不改的话 httpd 根本起不来，而且 80 会和面板托管的 Nginx 冲突。
+    /// 安装时把 SRVROOT 指向真实目录，并换成一个不与面板任何端口冲突的监听端口。
+    /// </summary>
+    private void EnsureApacheRuntimeFiles(string dir)
+    {
+        var conf = Path.Combine(dir, "conf", "httpd.conf");
+        if (!File.Exists(conf)) return;
+        try
+        {
+            var text = File.ReadAllText(conf, Encoding.UTF8);
+            var original = text;
+            var root = dir.Replace('\\', '/');
+            text = Regex.Replace(text,
+                @"(?im)^(\s*Define\s+SRVROOT\s+)""[^""]*""",
+                m => m.Groups[1].Value + "\"" + root + "\"");
+            var port = PickAuxiliaryPort(8088);
+            // 只改第一条有效 Listen（默认只有 Listen 80；注释掉的 #Listen 443 不匹配）
+            text = new Regex(@"(?im)^(\s*Listen\s+)\d+(\s*)$").Replace(text,
+                m => m.Groups[1].Value + port + m.Groups[2].Value, 1);
+            text = Regex.Replace(text,
+                @"(?im)^\s*#?\s*ServerName\s+[^\r\n]*",
+                "ServerName localhost:" + port);
+            if (!string.Equals(text, original, StringComparison.Ordinal))
+            {
+                File.WriteAllText(conf, text, new UTF8Encoding(false));
+                PanelLog.Info($"Apache httpd.conf adjusted: SRVROOT={root}, Listen={port}");
+            }
+        }
+        catch (Exception ex) { PanelLog.Warn($"Failed to adjust Apache httpd.conf: {ex.Message}"); }
+    }
+
+    /// <summary>给不由面板托管、但会自己监听端口的工具（如 Apache）挑一个空闲且不与面板冲突的端口。</summary>
+    private int PickAuxiliaryPort(int start)
+    {
+        var busy = new HashSet<int> { _cfg.HttpPort, _cfg.PhpCgiBasePort, _cfg.SitePortBase };
+        foreach (var service in _cfg.Services) if (service.Port > 0) busy.Add(service.Port);
+        foreach (var site in _cfg.Sites)
+        {
+            if (site.ListenPort > 0) busy.Add(site.ListenPort);
+            if (site.AccessPort > 0) busy.Add(site.AccessPort);
+            if (site.PhpCgiPort > 0) busy.Add(site.PhpCgiPort);
+        }
+        var port = start;
+        while (busy.Contains(port) || !PortProbe.IsFree(port)) port++;
+        return port;
+    }
+
     /// <summary>扫描 PATH 和常见安装目录，导入本机已有的运行时。</summary>
     public int DetectInstalled()
     {
@@ -966,6 +1141,9 @@ public sealed partial class RuntimeManager
                     if (string.IsNullOrWhiteSpace(version)) continue;
                     lock (_instanceGate)
                     {
+                        // 同类型同版本已经在面板里登记过就不再重复导入，避免列表出现同名版本
+                        if (_cfg.Runtimes.Any(r => r.Kind == descriptor.Kind &&
+                            r.Version.Equals(version, StringComparison.OrdinalIgnoreCase))) continue;
                         _cfg.Runtimes.Add(new RuntimeInstance
                         {
                             Kind = descriptor.Kind,

@@ -53,6 +53,9 @@ public static class UserEnvironmentPath
     private static extern int RegSetValueExW(IntPtr hKey, string valueName, int reserved, int type,
         byte[] data, int dataSize);
 
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern int RegDeleteValueW(IntPtr hKey, string valueName);
+
     [DllImport("advapi32.dll")]
     private static extern int RegCloseKey(IntPtr hKey);
 
@@ -125,7 +128,7 @@ public static class UserEnvironmentPath
         Broadcast();
     }
 
-    /// <summary>设置普通用户环境变量（如 Maven 需要的 JAVA_HOME），写完广播变更。</summary>
+    /// <summary>设置普通用户环境变量（如 Maven / Tomcat 需要的 JAVA_HOME），写完广播变更。</summary>
     public static bool SetVariable(string name, string value, PathScope scope = PathScope.User)
     {
         if (Disabled) return true;
@@ -136,11 +139,55 @@ public static class UserEnvironmentPath
             try
             {
                 var bytes = Encoding.Unicode.GetBytes(value + "\0");
-                return RegSetValueExW(key, name, 0, RegExpandSz, bytes, bytes.Length) == 0;
+                var ok = RegSetValueExW(key, name, 0, RegExpandSz, bytes, bytes.Length) == 0;
+                // 当前进程（以及它启动的 Maven / Tomcat 子进程）也要立刻看到新值，
+                // 不能只等用户重开终端或重启面板。
+                if (ok) Environment.SetEnvironmentVariable(name, value, EnvironmentVariableTarget.Process);
+                return ok;
             }
             finally { RegCloseKey(key); }
         }
         finally { Broadcast(); }
+    }
+
+    /// <summary>读取普通环境变量（如 JAVA_HOME）的原始值；不存在返回空串。</summary>
+    public static string GetVariable(string name, PathScope scope = PathScope.User)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return "";
+        if (RegOpenKeyExW(RootOf(scope), SubKeyOf(scope), 0, KeyRead, out var key) != 0) return "";
+        try
+        {
+            var size = 0;
+            var rc = RegQueryValueExW(key, name, IntPtr.Zero, out _, null, ref size);
+            if (rc != 0 || size <= 0) return "";
+            var buffer = new byte[size];
+            rc = RegQueryValueExW(key, name, IntPtr.Zero, out _, buffer, ref size);
+            if (rc != 0) return "";
+            return Encoding.Unicode.GetString(buffer, 0, Math.Max(0, size)).TrimEnd('\0');
+        }
+        finally { RegCloseKey(key); }
+    }
+
+    /// <summary>删除用户环境变量（例如最后一个 JDK 卸载后清掉失效的 JAVA_HOME）。</summary>
+    public static bool RemoveVariable(string name, PathScope scope = PathScope.User)
+    {
+        if (Disabled) return true;
+        if (string.IsNullOrWhiteSpace(name)) return false;
+        try
+        {
+            if (RegOpenKeyExW(RootOf(scope), SubKeyOf(scope), 0, KeyWrite, out var key) != 0) return false;
+            try
+            {
+                var rc = RegDeleteValueW(key, name);
+                return rc == 0 || rc == 2;   // 0 成功；2 = 值本来就不存在
+            }
+            finally { RegCloseKey(key); }
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(name, null, EnvironmentVariableTarget.Process);
+            Broadcast();
+        }
     }
 
     /// <summary>
@@ -151,7 +198,15 @@ public static class UserEnvironmentPath
         MergeMany(current, removeDir is null ? Array.Empty<string>() : new[] { removeDir }, addDir);
 
     /// <summary>一次移除同一应用的所有历史版本目录，只追加默认版本的目录。</summary>
-    public static string MergeMany(string current, IEnumerable<string> removeDirs, string? addDir)
+    public static string MergeMany(string current, IEnumerable<string> removeDirs, string? addDir) =>
+        MergeManyDirs(current, removeDirs,
+            string.IsNullOrWhiteSpace(addDir) ? Array.Empty<string>() : new[] { addDir });
+
+    /// <summary>
+    /// 一次移除同一应用的所有历史版本目录，再追加默认版本需要的全部目录
+    /// （例如 Python 既有版本根目录，又有存放 pip 命令的 Scripts 目录）。
+    /// </summary>
+    public static string MergeManyDirs(string current, IEnumerable<string> removeDirs, IEnumerable<string> addDirs)
     {
         var entries = current
             .Split(';', StringSplitOptions.RemoveEmptyEntries)
@@ -161,8 +216,11 @@ public static class UserEnvironmentPath
         var removals = removeDirs.Where(d => !string.IsNullOrWhiteSpace(d)).ToList();
         if (removals.Count > 0)
             entries.RemoveAll(e => removals.Any(r => SameEntry(e, r)));
-        if (!string.IsNullOrWhiteSpace(addDir) && !entries.Any(e => SameEntry(e, addDir)))
-            entries.Add(addDir.Trim());
+        foreach (var add in addDirs)
+        {
+            if (string.IsNullOrWhiteSpace(add)) continue;
+            if (!entries.Any(e => SameEntry(e, add))) entries.Add(add.Trim());
+        }
         return string.Join(';', entries);
     }
 
@@ -174,16 +232,21 @@ public static class UserEnvironmentPath
     /// 把同一应用的所有旧版本目录从用户 PATH 与系统 PATH 中一次性清掉，再写入默认版本目录。
     /// 系统级写入失败时会尝试以管理员身份重启自身完成，不会把用户级写入一起回滚。
     /// </summary>
-    public static PathUpdateResult ReplaceMany(IReadOnlyList<string> removeDirs, string? addDir)
+    public static PathUpdateResult ReplaceMany(IReadOnlyList<string> removeDirs, string? addDir) =>
+        ReplaceManyDirs(removeDirs,
+            string.IsNullOrWhiteSpace(addDir) ? Array.Empty<string>() : new[] { addDir });
+
+    /// <summary>同上，但允许一次写入多个目录（如 Python 版本目录 + Scripts）。</summary>
+    public static PathUpdateResult ReplaceManyDirs(IReadOnlyList<string> removeDirs, IReadOnlyList<string> addDirs)
     {
         if (Disabled) return new PathUpdateResult(true, true, null);
 
-        var userOk = Apply(PathScope.User, removeDirs, addDir);
-        var machineOk = Apply(PathScope.Machine, removeDirs, addDir);
+        var userOk = Apply(PathScope.User, removeDirs, addDirs);
+        var machineOk = Apply(PathScope.Machine, removeDirs, addDirs);
         string? message = null;
         if (!machineOk)
         {
-            message = ApplyMachineElevated(removeDirs, addDir);
+            message = ApplyMachineElevated(removeDirs, addDirs);
             machineOk = message is null;
             if (!machineOk) Infrastructure.PanelLog.Warn("Failed to write system environment variables: " + L.En(message ?? ""));
         }
@@ -191,11 +254,11 @@ public static class UserEnvironmentPath
         return new PathUpdateResult(userOk, machineOk, message);
     }
 
-    private static bool Apply(PathScope scope, IReadOnlyList<string> removeDirs, string? addDir)
+    private static bool Apply(PathScope scope, IReadOnlyList<string> removeDirs, IReadOnlyList<string> addDirs)
     {
         // 读失败时坚决不写，避免把只包含我们目录的短 PATH 覆盖掉系统原有的 PATH
         if (!TryRead(scope, out var current, out var type)) return false;
-        var merged = MergeMany(current, removeDirs, addDir);
+        var merged = MergeManyDirs(current, removeDirs, addDirs);
         if (merged.Equals(current, StringComparison.Ordinal)) return true;
         return TryWrite(scope, merged, type);
     }
@@ -203,7 +266,7 @@ public static class UserEnvironmentPath
     /// <summary>把某一条目录从用户与系统 PATH 中同时移除。</summary>
     public static void Remove(string dir) => Replace(dir, null);
 
-    private static string? ApplyMachineElevated(IReadOnlyList<string> removeDirs, string? addDir)
+    private static string? ApplyMachineElevated(IReadOnlyList<string> removeDirs, IReadOnlyList<string> addDirs)
     {
         if (Environment.GetEnvironmentVariable("MYPANEL_NO_ELEVATE") is { Length: > 0 })
             return "需要管理员权限（当前禁止提权）";
@@ -211,7 +274,7 @@ public static class UserEnvironmentPath
         var temp = Path.Combine(Path.GetTempPath(), $"mypanel-machine-path-{Guid.NewGuid():N}.json");
         try
         {
-            var payload = JsonSerializer.Serialize(new { remove = removeDirs.ToArray(), add = addDir });
+            var payload = JsonSerializer.Serialize(new { remove = removeDirs.ToArray(), adds = addDirs.ToArray() });
             File.WriteAllText(temp, payload, new UTF8Encoding(false));
 
             var exe = Environment.ProcessPath;
@@ -264,11 +327,23 @@ public static class UserEnvironmentPath
                     var dir = item.GetString();
                     if (!string.IsNullOrWhiteSpace(dir)) removes.Add(dir!);
                 }
-            var add = doc.RootElement.TryGetProperty("add", out var addNode) &&
-                      addNode.ValueKind == JsonValueKind.String
-                ? addNode.GetString()
-                : null;
-            var ok = Apply(PathScope.Machine, removes, add);
+            var adds = new List<string>();
+            if (doc.RootElement.TryGetProperty("adds", out var addsNode) &&
+                addsNode.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in addsNode.EnumerateArray())
+                {
+                    var dir = item.GetString();
+                    if (!string.IsNullOrWhiteSpace(dir)) adds.Add(dir!);
+                }
+            }
+            else if (doc.RootElement.TryGetProperty("add", out var addNode) &&
+                     addNode.ValueKind == JsonValueKind.String)
+            {
+                var dir = addNode.GetString();
+                if (!string.IsNullOrWhiteSpace(dir)) adds.Add(dir!);
+            }
+            var ok = Apply(PathScope.Machine, removes, adds);
             Broadcast();
             return ok ? 0 : 2;
         }

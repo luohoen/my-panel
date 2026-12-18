@@ -802,7 +802,8 @@ public sealed class AppDetailViewModel : ObservableObject, IDisposable
             L.T("卸载应用"), MessageBoxButton.YesNo, MessageBoxImage.Warning);
         if (answer != MessageBoxResult.Yes) return;
 
-        var result = _engine.Runtimes.Remove(App.Instance);
+        // 先停掉正在使用该版本的站点 / 服务 / PHP-CGI 再删目录，避免文件被占用导致删除失败
+        var result = _engine.RemoveRuntime(App.Instance);
         _onChanged?.Invoke();
         MessageBox.Show(L.T(result.Message), L.T("卸载应用"), MessageBoxButton.OK,
             result.Ok ? MessageBoxImage.Information : MessageBoxImage.Warning);

@@ -17,6 +17,9 @@ public sealed class PanelEngine
     private readonly Dictionary<string, int> _ports = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, RunState> _snapshot = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>每个后台服务当前实际在跑的运行时版本（切换默认版本后停服务要用对版本的 CLI）。</summary>
+    private readonly Dictionary<ServiceKind, string> _serviceVersions = new();
+
     public PanelPaths Paths { get; }
     public PanelConfig Config { get; }
     public ConfigStore Store { get; }
@@ -207,7 +210,36 @@ public sealed class PanelEngine
         var results = await Task.WhenAll(probes).ConfigureAwait(false);
         lock (_gate)
         {
-            foreach (var (key, state) in results) _snapshot[key] = state;
+            // 端口在监听但进程不是本面板托管/不是面板运行时目录里的程序（例如系统里另装的
+            // MySQL / 用户自己的 Web 服务器），不能显示成面板服务「运行中」，否则用户点停止
+            // 会把别人的进程当成自己的关掉。
+            Dictionary<int, PortOwner>? listeners = null;
+            foreach (var (key, state) in results)
+            {
+                var finalState = state;
+                if (state == RunState.Running && key.StartsWith("svc-", StringComparison.Ordinal) &&
+                    (!_processes.TryGetValue(key, out var managed) || managed is not { IsAlive: true }) &&
+                    Enum.TryParse<ServiceKind>(key[4..], true, out var svcKind))
+                {
+                    var port = Config.Service(svcKind).Port;
+                    listeners ??= FindAllPortListeners();
+                    if (listeners.TryGetValue(port, out var owner) && !IsManagedRuntimePath(owner.Path))
+                        finalState = RunState.Stopped;
+                }
+                else if (state == RunState.Running && key.StartsWith("site-", StringComparison.Ordinal) &&
+                         (!_processes.TryGetValue(key, out var siteManaged) || siteManaged is not { IsAlive: true }))
+                {
+                    var site = Config.Sites.FirstOrDefault(s => SiteKey(s) == key);
+                    if (site is not null && site.Kind is not (SiteKind.Php or SiteKind.Static))
+                    {
+                        var port = _ports.TryGetValue(key, out var known) && known > 0 ? known : site.ListenPort;
+                        listeners ??= FindAllPortListeners();
+                        if (listeners.TryGetValue(port, out var owner) && !IsManagedRuntimePath(owner.Path))
+                            finalState = RunState.Stopped;
+                    }
+                }
+                _snapshot[key] = finalState;
+            }
             // 静态站点跟随 nginx
             var nginxKey = SvcKey(ServiceKind.Nginx);
             var nginxState = _snapshot.TryGetValue(nginxKey, out var ns) ? ns : RunState.Stopped;
@@ -384,7 +416,11 @@ public sealed class PanelEngine
 
         var busy = new HashSet<int> { Config.HttpPort, Config.SitePortBase, Config.PhpCgiBasePort };
         foreach (var service in Config.Services) if (service.Port > 0) busy.Add(service.Port);
-        foreach (var site in Config.Sites) if (site.ListenPort > 0) busy.Add(site.ListenPort);
+        foreach (var site in Config.Sites)
+        {
+            if (site.ListenPort > 0) busy.Add(site.ListenPort);
+            if (site.AccessPort > 0) busy.Add(site.AccessPort);
+        }
 
         var map = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         foreach (var version in versions)
@@ -459,32 +495,46 @@ public sealed class PanelEngine
         NormalizeSiteAccessPorts();
         var versionChanged = site.Kind == SiteKind.Php &&
                              !previousVersion.Equals(version, StringComparison.OrdinalIgnoreCase);
+
+        // 非 PHP 站点改端口 / 改启动命令 / 改类型 / 被禁用时，旧的站点进程还占着原端口：
+        // 必须先停掉，否则新配置不生效；改成静态或禁用后也不能留下孤儿进程。
+        var key = SiteKey(site);
+        if (GetProcess(key) is { IsAlive: true } oldProcess)
+        {
+            await oldProcess.StopAsync(ct).ConfigureAwait(false);
+            lock (_gate) _ports.Remove(key);
+        }
+
         Save();
         RegenerateNginx();
         SyncHosts();
 
-        if (site.Kind != SiteKind.Php || (!portChanged && !versionChanged)) return;
-
-        foreach (var v in new[] { previousVersion, version }
-                     .Where(v => !string.IsNullOrWhiteSpace(v))
-                     .Distinct(StringComparer.OrdinalIgnoreCase))
+        var phpCgiNeedsCleanup = (site.Kind == SiteKind.Php && (portChanged || versionChanged)) ||
+                                 (site.Kind != SiteKind.Php && !string.IsNullOrWhiteSpace(previousVersion));
+        if (phpCgiNeedsCleanup)
         {
-            var sameVersionSites = Config.Sites.Where(s => s.Enabled && s.Kind == SiteKind.Php &&
-                EffectivePhpVersion(s).Equals(v, StringComparison.OrdinalIgnoreCase)).ToList();
-            var stillUsed = sameVersionSites.Any(s => s.Id != site.Id);
-            int bound;
-            lock (_gate) _ports.TryGetValue(PhpKey(v), out bound);
-            var expected = sameVersionSites.FirstOrDefault()?.PhpCgiPort ?? 0;
-            if (stillUsed && bound == expected) continue;
-            if (GetProcess(PhpKey(v)) is { } cgi)
+            foreach (var v in new[] { previousVersion, site.Kind == SiteKind.Php ? version : "" }
+                         .Where(v => !string.IsNullOrWhiteSpace(v))
+                         .Distinct(StringComparer.OrdinalIgnoreCase))
             {
-                await cgi.StopAsync(ct).ConfigureAwait(false);
-                lock (_gate) _ports.Remove(PhpKey(v));
+                var sameVersionSites = Config.Sites.Where(s => s.Enabled && s.Kind == SiteKind.Php &&
+                    EffectivePhpVersion(s).Equals(v, StringComparison.OrdinalIgnoreCase)).ToList();
+                var stillUsed = sameVersionSites.Any(s => s.Id != site.Id);
+                int bound;
+                lock (_gate) _ports.TryGetValue(PhpKey(v), out bound);
+                var expected = sameVersionSites.FirstOrDefault()?.PhpCgiPort ?? 0;
+                if (stillUsed && bound == expected) continue;
+                if (GetProcess(PhpKey(v)) is { } cgi)
+                {
+                    await cgi.StopAsync(ct).ConfigureAwait(false);
+                    lock (_gate) _ports.Remove(PhpKey(v));
+                }
             }
         }
 
-        lock (_gate) _ports.Remove(SiteKey(site));
-        if (wasRunning) await StartSiteAsync(site, ct).ConfigureAwait(false);
+        lock (_gate) _ports.Remove(key);
+        // 编辑前在运行且站点仍启用：用新配置（新版本 / 新端口 / 新命令）重新拉起
+        if (wasRunning && site.Enabled) await StartSiteAsync(site, ct).ConfigureAwait(false);
         else await RefreshAsync(ct).ConfigureAwait(false);
     }
 
@@ -593,6 +643,79 @@ public sealed class PanelEngine
         }
     }
 
+    /// <summary>
+    /// 卸载运行时版本前的完整清理：先停掉正在使用它的站点、PHP-CGI 与后台服务，再删目录清 PATH。
+    /// 直接在界面里调 Runtimes.Remove 会因为 exe / dll 被运行中的进程占用，导致目录只删掉一半
+    /// 或者删不干净；这里统一先停进程，删除后若还有剩余版本，再把服务与「自动选择版本」的站点拉起来。
+    /// </summary>
+    public async Task<UninstallResult> RemoveRuntimeAsync(RuntimeInstance instance, CancellationToken ct = default)
+    {
+        var kind = instance.Kind;
+        var version = instance.Version;
+        var serviceKind = ServiceCatalog.For(kind);
+        var serviceWasRunning = false;
+        if (serviceKind is { } sk && ServiceState(sk) != RunState.Stopped &&
+            Runtimes.Resolve(kind) is { } activeForService && SameRuntime(activeForService, instance))
+        {
+            serviceWasRunning = true;
+        }
+
+        // 绑定到该版本（或自动选择且当前默认就是该版本）的站点
+        var affectedSites = Config.Sites
+            .Where(s => s.Kind != SiteKind.Static)
+            .Where(s => ResolveSiteRuntime(s) is { } rt && SameRuntime(rt, instance))
+            .ToList();
+        var runningSites = new List<SiteDefinition>();
+        foreach (var site in affectedSites)
+        {
+            if (SiteState(site) == RunState.Running) runningSites.Add(site);
+            await StopSiteAsync(site, ct).ConfigureAwait(false);
+        }
+
+        if (serviceWasRunning)
+            await StopServiceAsync(serviceKind!.Value, ct).ConfigureAwait(false);
+
+        if (kind == RuntimeKind.Php && GetProcess(PhpKey(version)) is { } cgi)
+        {
+            await cgi.StopAsync(ct).ConfigureAwait(false);
+            lock (_gate) _ports.Remove(PhpKey(version));
+        }
+
+        var result = Runtimes.Remove(instance);
+
+        // 删除默认 PHP 版本后，自动选择版本的 PHP 站点会改用剩余版本，需要重算 FastCGI 端口与 vhost
+        var changed = NormalizePhpPorts();
+        changed |= NormalizeSitePorts();
+        changed |= NormalizeSiteAccessPorts();
+        if (changed) { Save(); RegenerateNginx(); }
+
+        if (serviceWasRunning && serviceKind is { } restartKind &&
+            Runtimes.Resolve(kind)?.ExecutablePath is { } remainingExe && File.Exists(remainingExe))
+        {
+            if (!await StartServiceAsync(restartKind, ct).ConfigureAwait(false))
+                PanelLog.Warn($"Failed to restart {kind} service after removing {version}: {LastError}");
+        }
+
+        foreach (var site in runningSites)
+        {
+            // 显式绑定被删版本的站点无法自动恢复；自动选择版本的站点改用剩余版本重新拉起
+            if (ResolveSiteRuntime(site) is null) continue;
+            await StartSiteAsync(site, ct).ConfigureAwait(false);
+        }
+        await RefreshAsync(ct).ConfigureAwait(false);
+        return result;
+    }
+
+    /// <summary>同步等待版卸载（供同步命令 / 命令行代理调用）。</summary>
+    public UninstallResult RemoveRuntime(RuntimeInstance instance) =>
+        RemoveRuntimeAsync(instance).GetAwaiter().GetResult();
+
+    private static bool SameRuntime(RuntimeInstance a, RuntimeInstance b) =>
+        a.Kind == b.Kind &&
+        (ReferenceEquals(a, b) ||
+         (string.Equals(a.Version, b.Version, StringComparison.OrdinalIgnoreCase) &&
+          string.Equals(a.ExecutablePath, b.ExecutablePath, StringComparison.OrdinalIgnoreCase)));
+
     public async Task DeleteSiteAsync(SiteDefinition site)
     {
         await StopSiteAsync(site).ConfigureAwait(false);
@@ -682,13 +805,50 @@ public sealed class PanelEngine
         env["PORT"] = site.ListenPort.ToString();
         env["MYPANEL_SITE"] = site.Name;
         env["MYPANEL_ROOT"] = site.RootPath;
+        // 把站点绑定版本的目录放到 PATH 最前面：站点进程里再调用 node / python / java / go
+        // 等命令时也走绑定的版本，而不是系统 PATH 里的默认版本（多版本并存时不会串版本）。
         var root = RuntimeManager.RootOf(instance);
+        var runtimeDirs = new List<string>();
+        var exeDir = Path.GetDirectoryName(instance.ExecutablePath);
+        if (!string.IsNullOrWhiteSpace(exeDir)) runtimeDirs.Add(exeDir);
         var bin = Path.Combine(root, "bin");
-        if (Directory.Exists(bin))
-            env["PATH"] = bin + Path.PathSeparator + (Environment.GetEnvironmentVariable("PATH") ?? "");
+        if (Directory.Exists(bin) && !runtimeDirs.Any(d => UserEnvironmentPath.SameEntry(d, bin)))
+            runtimeDirs.Add(bin);
+        if (instance.Kind == RuntimeKind.Python)
+        {
+            var scripts = Path.Combine(root, "Scripts");
+            if (Directory.Exists(scripts)) runtimeDirs.Add(scripts);
+        }
+        if (runtimeDirs.Count > 0)
+            env["PATH"] = string.Join(Path.PathSeparator, runtimeDirs) + Path.PathSeparator +
+                           (Environment.GetEnvironmentVariable("PATH") ?? "");
+        if (instance.Kind == RuntimeKind.Java) env["JAVA_HOME"] = root;
 
         var key = SiteKey(site);
         var proc = GetOrCreate(key, $"Site {site.Name}");
+        if (!proc.IsAlive && site.ListenPort > 0 &&
+            await PortProbe.IsOpenAsync(site.ListenPort, 150, ct).ConfigureAwait(false))
+        {
+            // 端口已被占用：如果是上次面板会话残留的自家运行时进程（面板强退 / 超时没带走），
+            // 结束它后重新启动；否则明确报端口冲突，不能误报启动成功。
+            var owner = FindPortListener(site.ListenPort);
+            if (owner is { } stale && IsManagedRuntimePath(stale.Path))
+            {
+                PanelLog.Warn($"Found stale site process (PID {stale.Pid}) on port {site.ListenPort}; terminating it");
+                try
+                {
+                    using var staleProc = Process.GetProcessById(stale.Pid);
+                    staleProc.Kill(entireProcessTree: true);
+                    staleProc.WaitForExit(3000);
+                }
+                catch (Exception ex) { PanelLog.Warn($"Error terminating stale site process: {ex.Message}"); }
+                for (var i = 0; i < 20 && !PortProbe.IsFree(site.ListenPort); i++)
+                    await Task.Delay(150, ct).ConfigureAwait(false);
+            }
+            if (!PortProbe.IsFree(site.ListenPort))
+                return Error($"站点端口 {site.ListenPort} 已被 {owner?.Name ?? "其它程序"} 占用；" +
+                             "请在站点设置里换一个端口，或关闭占用该端口的程序后重试。");
+        }
         lock (_gate) _ports[key] = site.ListenPort;
         var ok = await proc.StartAsync(new LaunchOptions
         {
@@ -711,7 +871,27 @@ public sealed class PanelEngine
     {
         if (site.Kind == SiteKind.Static) return;
         var key = SiteKey(site);
-        if (GetProcess(key) is { } p) await p.StopAsync(ct).ConfigureAwait(false);
+        if (GetProcess(key) is { } p)
+        {
+            await p.StopAsync(ct).ConfigureAwait(false);
+        }
+        else if (site.Kind != SiteKind.Php && site.ListenPort > 0 &&
+                 await PortProbe.IsOpenAsync(site.ListenPort, 120, ct).ConfigureAwait(false))
+        {
+            // 上次面板会话残留的站点进程（不在当前托管表里）：只结束面板运行时目录里的进程，
+            // 端口若是其它程序占用则不动它。
+            var owner = FindPortListener(site.ListenPort);
+            if (owner is { } stale && IsManagedRuntimePath(stale.Path))
+            {
+                try
+                {
+                    using var staleProc = Process.GetProcessById(stale.Pid);
+                    staleProc.Kill(entireProcessTree: true);
+                    staleProc.WaitForExit(3000);
+                }
+                catch (Exception ex) { PanelLog.Warn($"Error terminating stale site process: {ex.Message}"); }
+            }
+        }
         lock (_gate) _ports.Remove(key);
         if (site.Kind == SiteKind.Php)
         {
@@ -818,29 +998,86 @@ public sealed class PanelEngine
         lock (_gate) return _processes.TryGetValue(key, out var p) ? p : null;
     }
 
-    /// <summary>用 netstat 找出监听指定 127.0.0.1 端口的进程（PID + 进程名）。</summary>
-    private static (int Pid, string Name)? FindPortListener(int port)
+    /// <summary>监听某个端口的进程信息；Path 可能因权限不足为 null。</summary>
+    private readonly record struct PortOwner(int Pid, string Name, string? Path);
+
+    /// <summary>用一次 netstat 找出所有正在监听的本机端口及其进程。</summary>
+    private static Dictionary<int, PortOwner> FindAllPortListeners()
     {
+        var result = new Dictionary<int, PortOwner>();
         var output = Fs.RunAndCapture("netstat", "-ano -p tcp", 5000);
         foreach (var line in output.Split('\n'))
         {
             var parts = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
             // TCP    127.0.0.1:9321    0.0.0.0:0    LISTENING    1234
-            if (parts.Length >= 5 &&
-                parts[0].Equals("TCP", StringComparison.OrdinalIgnoreCase) &&
-                parts[1].EndsWith($":{port}", StringComparison.Ordinal) &&
-                parts[3].Equals("LISTENING", StringComparison.OrdinalIgnoreCase) &&
-                int.TryParse(parts[4], out var pid))
+            if (parts.Length < 5 ||
+                !parts[0].Equals("TCP", StringComparison.OrdinalIgnoreCase) ||
+                !parts[3].Equals("LISTENING", StringComparison.OrdinalIgnoreCase) ||
+                !int.TryParse(parts[4], out var pid)) continue;
+            var local = parts[1];
+            var colon = local.LastIndexOf(':');
+            if (colon <= 0 || !int.TryParse(local[(colon + 1)..], out var port)) continue;
+            if (result.ContainsKey(port)) continue;
+            var name = "";
+            string? path = null;
+            try
             {
-                try
-                {
-                    using var proc = Process.GetProcessById(pid);
-                    return (pid, Path.GetFileNameWithoutExtension(proc.ProcessName));
-                }
-                catch { /* 进程刚退出等情况，继续扫下一行 */ }
+                using var proc = Process.GetProcessById(pid);
+                name = proc.ProcessName;
+                try { path = proc.MainModule?.FileName; } catch { /* 权限不足拿不到路径 */ }
+            }
+            catch { /* 进程刚退出等情况，继续扫下一行 */ }
+            result[port] = new PortOwner(pid, name, path);
+        }
+        return result;
+    }
+
+    private static PortOwner? FindPortListener(int port) =>
+        FindAllPortListeners().TryGetValue(port, out var owner) ? owner : null;
+
+    /// <summary>监听进程的可执行文件属于哪个已登记实例（用来判断它实际在跑哪个版本）。</summary>
+    private string? RuntimeVersionOfPath(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return null;
+        try
+        {
+            var full = Path.GetFullPath(path);
+            foreach (var r in Runtimes.Installed.ToList())
+            {
+                if (string.IsNullOrWhiteSpace(r.ExecutablePath)) continue;
+                var root = Path.GetFullPath(RuntimeManager.RootOf(r))
+                    .TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+                if (full.StartsWith(root, StringComparison.OrdinalIgnoreCase)) return r.Version;
             }
         }
+        catch { /* 路径异常按未知版本处理 */ }
         return null;
+    }
+
+    /// <summary>
+    /// 该路径是否属于面板管理的运行时（面板 runtime 目录下，或已登记实例的可执行文件目录下）。
+    /// 用于区分「上次会话残留的自家进程」与「系统里另装的同名服务 / 第三方程序」。
+    /// </summary>
+    private bool IsManagedRuntimePath(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return false;
+        try
+        {
+            var full = Path.GetFullPath(path);
+            var runtimesRoot = Path.GetFullPath(Paths.RuntimesDir)
+                .TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            if (full.StartsWith(runtimesRoot, StringComparison.OrdinalIgnoreCase)) return true;
+            foreach (var r in Runtimes.Installed.ToList())
+            {
+                if (string.IsNullOrWhiteSpace(r.ExecutablePath)) continue;
+                var dir = Path.GetDirectoryName(Path.GetFullPath(r.ExecutablePath));
+                if (string.IsNullOrWhiteSpace(dir)) continue;
+                var prefix = dir.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+                if (full.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return true;
+            }
+        }
+        catch { /* 路径异常按外部进程处理 */ }
+        return false;
     }
 
     /// <summary>
@@ -873,6 +1110,34 @@ public sealed class PanelEngine
     {
         var def = Config.Service(kind);
         var key = SvcKey(kind);
+        // 端口已被占用时先确认占用者是不是面板自己的运行时进程：
+        // 是（上次会话残留）就复用；不是（系统另装的同名服务 / 其它程序）就明确报端口冲突，
+        // 绝不让新进程绑定失败后还误报启动成功，更不能把别人的进程当成自己的去停掉。
+        if (def.Port > 0 && GetProcess(key) is not { IsAlive: true } &&
+            await PortProbe.IsOpenAsync(def.Port, 150, ct).ConfigureAwait(false))
+        {
+            var owner = FindPortListener(def.Port);
+            if (owner is { } own && IsManagedRuntimePath(own.Path))
+            {
+                PanelLog.Info($"{KindText.Service(kind)} is already running on port {def.Port} (PID {own.Pid}); reusing it");
+                lock (_gate)
+                {
+                    _ports[key] = def.Port;
+                    var rk = ServiceCatalog.RuntimeOf(kind);
+                    var runningVersion = RuntimeVersionOfPath(own.Path) ??
+                                         (rk is { } runningKind ? Runtimes.Resolve(runningKind)?.Version : null);
+                    if (!string.IsNullOrWhiteSpace(runningVersion)) _serviceVersions[kind] = runningVersion;
+                }
+                LastError = null;
+                await RefreshAsync(ct).ConfigureAwait(false);
+                return true;
+            }
+            var who = owner is { } foreign
+                ? $"{foreign.Name}（PID {foreign.Pid}）"
+                : "其它程序";
+            return Error($"{KindText.Service(kind)} 的端口 {def.Port} 已被 {who} 占用；" +
+                         "请在「设置」里修改该服务端口，或关闭占用该端口的程序后重试。");
+        }
         lock (_gate) _ports[key] = def.Port;
         bool ok = kind switch
         {
@@ -883,9 +1148,27 @@ public sealed class PanelEngine
             ServiceKind.MongoDB => await StartMongoDBAsync(def, key, ct).ConfigureAwait(false),
             _ => Error("未知服务类型")
         };
-        if (ok) LastError = null;
+        if (ok)
+        {
+            LastError = null;
+            var runtimeKind = ServiceCatalog.RuntimeOf(kind);
+            if (runtimeKind is { } rk && Runtimes.Resolve(rk) is { } inst)
+                lock (_gate) _serviceVersions[kind] = inst.Version;
+        }
         await RefreshAsync(ct).ConfigureAwait(false);
         return ok;
+    }
+
+    /// <summary>当前服务实际在跑的版本（没有记录时退回默认版本），保证停服务用的 CLI 与进程版本一致。</summary>
+    private RuntimeInstance? ResolveServiceRuntime(ServiceKind kind)
+    {
+        var runtimeKind = ServiceCatalog.RuntimeOf(kind);
+        if (runtimeKind is null) return null;
+        string? version;
+        lock (_gate) _serviceVersions.TryGetValue(kind, out version);
+        if (!string.IsNullOrWhiteSpace(version) && Runtimes.Resolve(runtimeKind.Value, version) is { } tracked)
+            return tracked;
+        return Runtimes.Resolve(runtimeKind.Value);
     }
 
     private async Task<bool> StartNginxAsync(ServiceDefinition def, string key, CancellationToken ct)
@@ -1084,22 +1367,34 @@ default-character-set=utf8mb4
         var def = Config.Service(kind);
         var key = SvcKey(kind);
         var proc = GetProcess(key);
+        var owner = def.Port > 0 ? FindPortListener(def.Port) : null;
+        var ownedByUs = proc is { IsAlive: true } ||
+                        (owner is { } current && IsManagedRuntimePath(current.Path));
+        if (def.Port > 0 && owner is { } foreign && !ownedByUs)
+        {
+            // 端口被系统里另装的同名服务或其它程序占着：绝不能拿面板的 CLI 去 shutdown 别人的进程
+            PanelLog.Warn($"Skip stopping {kind}: port {def.Port} is held by external process {foreign.Name} (PID {foreign.Pid})");
+            await RefreshAsync(ct).ConfigureAwait(false);
+            return;
+        }
 
-        // 优先使用各服务自带的优雅停止方式
+        // 优先使用各服务自带的优雅停止方式（用实际在跑的那个版本）
+        if (owner is { } runningOwner && RuntimeVersionOfPath(runningOwner.Path) is { } runningVersion)
+            lock (_gate) _serviceVersions[kind] = runningVersion;
         try
         {
             switch (kind)
             {
                 case ServiceKind.Nginx:
                 {
-                    var exe = Runtimes.ResolveExecutable(RuntimeKind.Nginx);
+                    var exe = ResolveServiceRuntime(ServiceKind.Nginx)?.ExecutablePath;
                     if (exe is not null)
                         Fs.RunAndCapture(exe, $"-p \"{Paths.NginxDir}\" -c \"{Paths.NginxMainConf}\" -s quit", 6000);
                     break;
                 }
                 case ServiceKind.Redis:
                 {
-                    var instance = Runtimes.Resolve(RuntimeKind.Redis);
+                    var instance = ResolveServiceRuntime(ServiceKind.Redis);
                     var cli = instance is null ? null : RuntimeManager.FindSibling(instance, "redis-cli.exe");
                     if (cli is not null)
                     {
@@ -1110,7 +1405,7 @@ default-character-set=utf8mb4
                 }
                 case ServiceKind.MySql:
                 {
-                    var instance = Runtimes.Resolve(RuntimeKind.MySql);
+                    var instance = ResolveServiceRuntime(ServiceKind.MySql);
                     var admin = instance is null ? null : RuntimeManager.FindSibling(instance, "mysqladmin.exe");
                     if (admin is not null)
                     {
@@ -1121,7 +1416,7 @@ default-character-set=utf8mb4
                 }
                 case ServiceKind.PostgreSql:
                 {
-                    var instance = Runtimes.Resolve(RuntimeKind.PostgreSql);
+                    var instance = ResolveServiceRuntime(ServiceKind.PostgreSql);
                     if (instance is not null)
                     {
                         var data = Path.Combine(Paths.ServiceDataDir(ServiceKind.PostgreSql), "pgdata");
@@ -1131,7 +1426,7 @@ default-character-set=utf8mb4
                 }
                 case ServiceKind.MongoDB:
                 {
-                    var instance = Runtimes.Resolve(RuntimeKind.MongoDB);
+                    var instance = ResolveServiceRuntime(ServiceKind.MongoDB);
                     if (instance is not null)
                     {
                         var data = Path.Combine(Paths.ServiceDataDir(ServiceKind.MongoDB), "db");
@@ -1144,7 +1439,11 @@ default-character-set=utf8mb4
         catch (Exception ex) { PanelLog.Warn($"Failed to gracefully stop {kind}: {ex.Message}"); }
 
         if (proc is not null) await proc.StopAsync(ct).ConfigureAwait(false);
-        lock (_gate) _ports.Remove(key);
+        lock (_gate)
+        {
+            _ports.Remove(key);
+            _serviceVersions.Remove(kind);
+        }
         await RefreshAsync(ct).ConfigureAwait(false);
         PanelLog.Info($"Stopped service {KindText.Service(kind)}");
     }
@@ -1153,7 +1452,7 @@ default-character-set=utf8mb4
     {
         try
         {
-            var exe = Runtimes.ResolveExecutable(RuntimeKind.Nginx);
+            var exe = ResolveServiceRuntime(ServiceKind.Nginx)?.ExecutablePath;
             if (exe is null) return false;
             var port = Config.HttpPort;
             if (!await PortProbe.IsOpenAsync(port, 200).ConfigureAwait(false)) return false;
@@ -1242,6 +1541,7 @@ default-character-set=utf8mb4
         {
             all = _processes.Values.ToList();
             _ports.Clear();
+            _serviceVersions.Clear();
         }
         foreach (var p in all) await p.StopAsync(ct).ConfigureAwait(false);
         await RefreshAsync(ct).ConfigureAwait(false);

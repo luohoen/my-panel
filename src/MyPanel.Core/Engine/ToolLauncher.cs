@@ -99,8 +99,10 @@ public static class VsCodeLocator
 
     public static string? Resolve(PanelEngine engine)
     {
-        // 面板安装 / 导入的 VS Code
-        var instance = engine.Runtimes.Installed
+        // 面板安装 / 导入的 VS Code：优先当前默认版本，没有再退回任意可用版本
+        var instance = engine.Runtimes.Resolve(RuntimeKind.VsCode);
+        if (instance is not null && File.Exists(instance.ExecutablePath)) return instance.ExecutablePath;
+        instance = engine.Runtimes.Installed
             .FirstOrDefault(r => r.Kind == RuntimeKind.VsCode && File.Exists(r.ExecutablePath));
         if (instance is not null) return instance.ExecutablePath;
 

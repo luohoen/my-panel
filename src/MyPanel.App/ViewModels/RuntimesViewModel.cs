@@ -205,7 +205,7 @@ public sealed class RuntimesViewModel : ObservableObject
             catch (Exception ex) { _error($"设置默认版本失败：{ex.Message}"); }
             Refresh();
         });
-        RemoveCommand = new RelayCommand(p =>
+        RemoveCommand = new AsyncCommand(async p =>
         {
             if (p is not RuntimeInstanceItem item) return;
             var message = item.Instance.Imported
@@ -215,7 +215,8 @@ public sealed class RuntimesViewModel : ObservableObject
                   + L.T("如果它是默认版本，会自动把剩余版本设为默认并同步更新系统环境变量。");
             if (MessageBox.Show(message, L.T("卸载运行时"), MessageBoxButton.YesNo,
                     MessageBoxImage.Question) != MessageBoxResult.Yes) return;
-            var result = _engine.Runtimes.Remove(item.Instance);
+            // 先停掉正在使用这个版本的站点 / 服务 / PHP-CGI，再删目录，避免文件被占用删不干净
+            var result = await _engine.RemoveRuntimeAsync(item.Instance).ConfigureAwait(true);
             ProgressMessage = result.Message;
             if (!result.Ok) _error(result.Message); else _error("");
             Refresh();
@@ -357,7 +358,7 @@ public sealed class RuntimesViewModel : ObservableObject
     public RelayCommand ImportCommand { get; }
     public RelayCommand DetectCommand { get; }
     public RelayCommand SetActiveCommand { get; }
-    public RelayCommand RemoveCommand { get; }
+    public AsyncCommand RemoveCommand { get; }
     public RelayCommand OpenHomeCommand { get; }
     public RelayCommand LaunchCommand { get; }
     public RelayCommand OpenFolderCommand { get; }
