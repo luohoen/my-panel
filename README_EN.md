@@ -7,6 +7,7 @@
 MyPanel is a local development environment panel for Windows 10 / 11, and an **AI-native Windows panel built for the AI Agent era**. It brings the runtimes, services and sites your websites need together in one window, and registers itself automatically as a local execution service for AI coding agents: once installed, there is nothing to configure by hand and no pile of commands to remember — just open the panel, or simply let your agent drive it, and get to work.
 
 - **AI Agent native**: the installer registers MyPanel with zero configuration for WorkBuddy, Cursor, GitHub Copilot, Claude Code, opencode, Codex and other AI coding tools. Through MCP (18 tools), the `mypanel` command or `AGENTS.md`, agents can inspect status, create sites, start and stop services, and install or switch runtimes directly (see "Using MyPanel with AI agents" below).
+- **Built-in tunneling for public access**: no public IP, no server to rent, no account to register, no domain and no router changes — click Public on a site row and your local site is published at a public HTTPS address with a scannable QR code, exposing only that site (see "External access (tunneling)" below).
 - **All-in-one development environment**: PHP, Python, Node.js, Go, Java, Rust, .NET, Ruby and other runtimes; Nginx / Apache / Caddy / Tomcat and other web servers; MySQL / MariaDB / PostgreSQL / SQL Server / Oracle / Redis / MongoDB and other databases; plus site management, PHP extensions, configuration and logs, and updates — all in one panel.
 - **Light, portable, clean**: language and tool runtimes are installed portably with no registry writes; only SQL Server and Oracle run as Windows services, the official way.
 - **Chinese / English**: the interface is available in **Chinese and English**. Chinese systems show Chinese automatically and other systems show English, and you can switch manually in Settings → Display language.
@@ -27,6 +28,7 @@ In Runtimes you can download new versions on demand, switch the default version,
 
 - **One-click start/stop**: opening MyPanel automatically starts all sites and services (this can be turned off in Settings), and the button in the page header can start or stop everything at any time. Each service can also be toggled individually.
 - **Site management**: create sites with a domain, port, root folder and PHP version, with running status always visible. Each site can have its own Nginx rewrite rules (common presets plus custom rules), and can be started or stopped independently without affecting the others.
+- **Public access (tunneling)**: every site row has a Public button that turns on Cloudflare Tunnel with one click — no account, no domain, no router changes. You get a public HTTPS address you can copy or open by scanning a QR code; the tunnel disconnects when the site, everything, or the panel stops, resumes automatically when the site starts again, and reconnects on its own after network drops, exposing only that site — never your databases or other local services.
 - **Runtimes**: install and switch between multiple versions of PHP, Python, Node.js, Go, Java, Rust, .NET, Ruby and other languages, as well as Nginx / Apache / Caddy / Tomcat and other web servers. Several versions can download at the same time, and you choose the default version.
 - **App updates**: open an app under Overview → Installed apps and use the Check for updates button at the top right of the details header — one button checks, downloads and installs (progress is shown right on the button). Only that version is updated, and only patch upgrades within the same version line are offered, never a major version jump. After updating, the old version is removed and only the new one remains (sites bound to the old version switch automatically and restart, so sites stay online, and installed extensions and packages are synced automatically).
 - **Multi-version sites**: different sites can be bound to different PHP / Python / Node.js / Go / Java versions and run independently without sharing the default version. When several sites use the same domain, dedicated access ports are assigned automatically, and Open takes you straight to the right site.
@@ -36,6 +38,19 @@ In Runtimes you can download new versions on demand, switch the default version,
 - **Background operation**: closing the window quietly moves MyPanel to the system tray; sites and services keep running, and double-clicking the tray icon brings the window back.
 - **Automatic updates**: MyPanel checks for updates and downloads new versions in the background on startup; when an update is available, a prompt appears after Help in the top menu bar and one click installs it. You can also use Help → Check for updates, and the panel reopens automatically when installation finishes.
 - **AI agent integration**: MyPanel registers itself as an execution service for WorkBuddy, Cursor, GitHub Copilot, Claude Code, opencode, Codex and other AI coding tools, so they can manage your local sites and runtimes directly (see the section below).
+
+## External access (tunneling)
+
+A signature feature of MyPanel: **no public IP, no server to rent, no account, no domain, no router changes** — one click publishes your local site at a public HTTPS address.
+
+1. In Sites, click the **Public** button on the row of a site.
+2. Click **Enable external access**. The first time, MyPanel downloads the official Cloudflare tunnel client automatically (about 55 MB, with a progress bar and percentage); every site then shares it.
+3. A few seconds later the window shows the public address `https://xxx.trycloudflare.com`: click **Copy URL** to share it, or let people scan the **QR code** shown in the window; the Public button in the site list turns green.
+4. Click **Disable external access** when you are done and the address stops working immediately.
+
+- The public address is temporary: it changes every time you enable access or restart the panel. It is meant for demos, quick sharing and mobile testing.
+- Only the selected site is exposed — never your databases or other local services — and multiple sites sharing one domain never get mixed up.
+- Stopping the site, stopping everything or exiting the panel closes the tunnel; starting the site again (or Start all) brings it back automatically, and dropped connections reconnect on their own.
 
 ## Using MyPanel with AI agents
 
@@ -77,7 +92,7 @@ The `src/` folder contains the complete source code of this program, matching th
 
 1. Open MyPanel and install the versions you need in Runtimes, for example PHP, Nginx and MySQL.
 2. Create a site in Sites, filling in the domain, port and site folder.
-3. All services and sites are started automatically when the panel opens (or click Start all manually), then open the site in your browser.
+3. All services and sites are started automatically when the panel opens (or click Start all manually), then open the site in your browser. To let other people or your phone reach a site, click the Public button on its row.
 
 ## Update and uninstall
 
@@ -87,6 +102,7 @@ The `src/` folder contains the complete source code of this program, matching th
 ## FAQ
 
 - **Port already in use**: the default is the standard port 80. If IIS or another program occupies it, change Settings → Nginx external HTTP port to a free port and save, or stop the program using it first.
+- **The public address changes every time**: that is how Cloudflare quick tunnels work — each activation gets a new random address. Use your own domain and server if you need a permanent one.
 - **The program is still running after closing the window**: this is normal background operation; double-click the tray icon to reopen the window, or right-click the tray icon and choose Exit MyPanel to quit completely.
 - **Need more detailed steps**: after installation, open Help → User guide.
 

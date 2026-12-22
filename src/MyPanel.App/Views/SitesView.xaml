@@ -29,6 +29,17 @@
             <Setter Property="MinWidth" Value="0" />
         </Style>
 
+        <!-- 行内「外网」按钮：已开启时变绿底绿字 -->
+        <Style x:Key="RowTunnelBtn" TargetType="Button" BasedOn="{StaticResource RowLinkBtn}">
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding TunnelRunning}" Value="True">
+                    <Setter Property="Background" Value="{StaticResource GreenSoftBrush}" />
+                    <Setter Property="Foreground" Value="{StaticResource GreenBrush}" />
+                    <Setter Property="BorderBrush" Value="{StaticResource GreenBrush}" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+
         <!-- 低频操作收成图标按钮，悬停才有底色，整行不再是一排灰字 -->
         <Style x:Key="IconActionBtn" TargetType="Button">
             <Setter Property="Width" Value="26" />
@@ -133,7 +144,7 @@
                           SelectedItem="{Binding SelectedRow, Mode=TwoWay}">
                     <DataGrid.Columns>
                         <!-- 列头自带「新增」入口：字号与表头文字一致，替代原来右上角的大按钮 -->
-                        <DataGridTemplateColumn Width="190">
+                        <DataGridTemplateColumn Width="180">
                             <DataGridTemplateColumn.Header>
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                             <Button Command="{Binding DataContext.NewSiteCommand,
@@ -186,7 +197,7 @@
                             </DataGridTemplateColumn.CellTemplate>
                         </DataGridTemplateColumn>
 
-                        <DataGridTemplateColumn Header="{loc:Loc '类型'}" Width="90">
+                        <DataGridTemplateColumn Header="{loc:Loc '类型'}" Width="84">
                             <DataGridTemplateColumn.CellTemplate>
                                 <DataTemplate>
                                     <Border Style="{StaticResource Badge}" CornerRadius="7" Padding="8,4"
@@ -209,7 +220,7 @@
                         </DataGridTemplateColumn>
 
                         <!-- 显示浏览器真正访问的统一入口端口，与「打开」按钮一致 -->
-                        <DataGridTemplateColumn Header="{loc:Loc '访问端口'}" Width="88">
+                        <DataGridTemplateColumn Header="{loc:Loc '访问端口'}" Width="80">
                             <DataGridTemplateColumn.CellTemplate>
                                 <DataTemplate>
                                     <Border Background="Transparent" ToolTip="{Binding PortTooltip}"
@@ -224,7 +235,7 @@
                             </DataGridTemplateColumn.CellTemplate>
                         </DataGridTemplateColumn>
 
-                        <DataGridTemplateColumn Header="{loc:Loc '运行时'}" Width="128">
+                        <DataGridTemplateColumn Header="{loc:Loc '运行时'}" Width="106">
                             <DataGridTemplateColumn.CellTemplate>
                                 <DataTemplate>
                                     <TextBlock Text="{Binding RuntimeText}" FontSize="12.5"
@@ -234,7 +245,7 @@
                             </DataGridTemplateColumn.CellTemplate>
                         </DataGridTemplateColumn>
 
-                        <DataGridTemplateColumn Header="{loc:Loc '状态'}" Width="104">
+                        <DataGridTemplateColumn Header="{loc:Loc '状态'}" Width="96">
                             <DataGridTemplateColumn.CellTemplate>
                                 <DataTemplate>
                                     <Border Style="{StaticResource Badge}" CornerRadius="7" Padding="9,4"
@@ -285,7 +296,7 @@
                             </DataGridTemplateColumn.CellTemplate>
                         </DataGridTemplateColumn>
 
-                        <DataGridTemplateColumn Header="{loc:Loc '操作'}" Width="312" CellStyle="{StaticResource ActionsCell}">
+                        <DataGridTemplateColumn Header="{loc:Loc '操作'}" Width="376" CellStyle="{StaticResource ActionsCell}">
                             <DataGridTemplateColumn.CellTemplate>
                                 <DataTemplate>
                                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
@@ -297,6 +308,10 @@
                                         <Button Style="{StaticResource RowLinkBtn}" Content="{loc:Loc '打开'}" Margin="4,0,0,0"
                                                 ToolTip="{Binding AccessUrl}"
                                                 Command="{Binding DataContext.OpenCommand, RelativeSource={RelativeSource AncestorType={x:Type DataGrid}}}"
+                                                CommandParameter="{Binding}" />
+                                        <Button Style="{StaticResource RowTunnelBtn}" Content="{Binding TunnelButtonText}" Margin="4,0,0,0"
+                                                ToolTip="{Binding TunnelTooltip}"
+                                                Command="{Binding DataContext.OpenTunnelCommand, RelativeSource={RelativeSource AncestorType={x:Type DataGrid}}}"
                                                 CommandParameter="{Binding}" />
                                         <Button Style="{StaticResource RowLinkBtn}" Content="VS Code" Margin="4,0,0,0"
                                                 ToolTip="{loc:Loc '用 VS Code 打开站点目录'}"

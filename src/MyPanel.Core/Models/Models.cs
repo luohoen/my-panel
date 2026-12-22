@@ -82,7 +82,10 @@ public enum RuntimeKind
     SqlServer,
 
     /// <summary>Oracle AI Database Free（官方 Windows x64 安装包）。</summary>
-    Oracle
+    Oracle,
+
+    /// <summary>Cloudflare Tunnel 官方客户端（内网穿透，一键把本地站点发布到公网）。</summary>
+    Cloudflared
 }
 
 /// <summary>运行环境页的分组。</summary>
@@ -164,6 +167,7 @@ public static class KindText
         RuntimeKind.MariaDB => "MariaDB",
         RuntimeKind.SqlServer => "SQL Server",
         RuntimeKind.Oracle => "Oracle",
+        RuntimeKind.Cloudflared => "Cloudflare Tunnel",
         _ => kind.ToString()
     };
 
@@ -229,6 +233,12 @@ public sealed class SiteDefinition
 
     public bool AutoStart { get; set; }
     public bool Enabled { get; set; } = true;
+
+    /// <summary>
+    /// 是否开启外网访问（Cloudflare Tunnel 快速隧道）。
+    /// 开启后站点会分配独立访问端口，站点启动时自动拉起隧道，停止时一并停止；重启面板后地址会变化。
+    /// </summary>
+    public bool TunnelEnabled { get; set; }
     public bool CreatedSample { get; set; }
 
     [JsonIgnore]

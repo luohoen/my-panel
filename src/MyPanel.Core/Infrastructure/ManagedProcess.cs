@@ -43,6 +43,9 @@ public sealed class ManagedProcess : IDisposable
 
     public event Action<ManagedProcess>? Changed;
 
+    /// <summary>每收到一行进程输出时触发（已落盘），供隧道等需要解析输出的模块使用。</summary>
+    public event Action<string>? Output;
+
     public ManagedProcess(string key, string title)
     {
         Key = key;
@@ -152,6 +155,7 @@ public sealed class ManagedProcess : IDisposable
         PanelLog.AppendProcessLog(LogFile, e.Data);
         if (Interlocked.Increment(ref _logLines) <= 25)
             PanelLog.Write("PROC", $"[{Title}] {e.Data}");
+        try { Output?.Invoke(e.Data); } catch { /* 解析失败不影响进程托管 */ }
     }
 
     private void OnExited(object? sender, EventArgs e)

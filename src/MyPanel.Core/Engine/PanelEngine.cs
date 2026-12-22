@@ -24,6 +24,7 @@ public sealed class PanelEngine
     public PanelConfig Config { get; }
     public ConfigStore Store { get; }
     public RuntimeManager Runtimes { get; }
+    public TunnelService Tunnel { get; }
     public DownloadCenter Downloads { get; }
     public NginxConfigWriter NginxConf { get; }
     public PhpExtensionManager PhpExtensions { get; }
@@ -45,6 +46,8 @@ public sealed class PanelEngine
         Store = store;
         Config = config;
         Runtimes = new RuntimeManager(paths, config, Save);
+        Tunnel = new TunnelService(this);
+        Tunnel.Changed += () => Changed?.Invoke();
         Downloads = new DownloadCenter(this, paths);
         NginxConf = new NginxConfigWriter(paths, config);
         PhpExtensions = new PhpExtensionManager(paths);
@@ -93,6 +96,9 @@ public sealed class PanelEngine
         Store.Save(Config);
         Changed?.Invoke();
     }
+
+    /// <summary>隧道状态变化时通知界面（由 TunnelService 调用）。</summary>
+    internal void NotifyTunnelChanged() => Changed?.Invoke();
 
     public void RegenerateNginx(bool reload = true)
     {
@@ -355,7 +361,8 @@ public sealed class PanelEngine
     /// </summary>
     public bool NormalizeSiteAccessPorts()
     {
-        var enabled = Config.Sites.Where(s => s.Enabled).ToList();
+        // 同名站点需要独立访问端口；开启外网访问的站点同样需要，隧道才能直达对应站点
+        var enabled = Config.Sites.Where(s => s.Enabled || s.TunnelEnabled).ToList();
         var duplicates = enabled
             .SelectMany(s => s.DomainList.Select(d => (Site: s, Domain: d.Trim().ToLowerInvariant())))
             .GroupBy(x => x.Domain)
@@ -374,13 +381,20 @@ public sealed class PanelEngine
         var changed = false;
         var next = 0;
         var assigned = new List<string>();
+        // 先回收不再需要独立端口的站点（取消外网访问 / 域名不再重复）
+        foreach (var site in Config.Sites)
+        {
+            var needed = enabled.Contains(site) && (duplicates.Contains(site.Id) || site.TunnelEnabled);
+            if (!needed && site.AccessPort != 0)
+            {
+                site.AccessPort = 0;
+                changed = true;
+            }
+        }
         foreach (var site in enabled)
         {
-            if (!duplicates.Contains(site.Id))
-            {
-                if (site.AccessPort != 0) { site.AccessPort = 0; changed = true; }
-                continue;
-            }
+            var needed = duplicates.Contains(site.Id) || site.TunnelEnabled;
+            if (!needed) continue;
             if (site.AccessPort > 0 && !busy.Contains(site.AccessPort))
             {
                 busy.Add(site.AccessPort);
@@ -395,7 +409,7 @@ public sealed class PanelEngine
             assigned.Add($"{site.Name} → {port}");
         }
         if (changed)
-            PanelLog.Info("Duplicate site domains detected; assigned dedicated access ports: " + string.Join(", ", assigned));
+            PanelLog.Info("Assigned dedicated access ports: " + string.Join(", ", assigned));
         return changed;
     }
 
@@ -536,6 +550,10 @@ public sealed class PanelEngine
         // 编辑前在运行且站点仍启用：用新配置（新版本 / 新端口 / 新命令）重新拉起
         if (wasRunning && site.Enabled) await StartSiteAsync(site, ct).ConfigureAwait(false);
         else await RefreshAsync(ct).ConfigureAwait(false);
+        // 外网访问的隧道指向站点独立访问端口，端口 / 类型 / 启停状态变化后要重启隧道；
+        // 已删除或已禁用的站点直接断开隧道
+        if (site.TunnelEnabled) await Tunnel.ReloadAsync(site, ct).ConfigureAwait(false);
+        else await Tunnel.StopSiteAsync(site, ct).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -613,6 +631,9 @@ public sealed class PanelEngine
 
             foreach (var site in restart)
                 await StartSiteAsync(site, ct).ConfigureAwait(false);
+            // 更新过程中站点停过，外网访问一并恢复
+            foreach (var site in restart.Where(s => s.TunnelEnabled))
+                Tunnel.ResumeInBackground(site);
 
             // 删除旧版本实例与目录；PATH 已由更新流程切到新版，这里只清旧目录残留
             var removed = Runtimes.Remove(current);
@@ -652,6 +673,9 @@ public sealed class PanelEngine
     {
         var kind = instance.Kind;
         var version = instance.Version;
+        // 卸载 Cloudflare Tunnel 客户端前先断开全部外网隧道，否则 exe 被占用删不掉
+        if (kind == RuntimeKind.Cloudflared)
+            await Tunnel.StopAllAsync(ct).ConfigureAwait(false);
         var serviceKind = ServiceCatalog.For(kind);
         var serviceWasRunning = false;
         if (serviceKind is { } sk && ServiceState(sk) != RunState.Stopped &&
@@ -719,6 +743,7 @@ public sealed class PanelEngine
     public async Task DeleteSiteAsync(SiteDefinition site)
     {
         await StopSiteAsync(site).ConfigureAwait(false);
+        await Tunnel.RemoveSiteAsync(site).ConfigureAwait(false);
         Config.Sites.Remove(site);
         NormalizePhpPorts();
         NormalizeSitePorts();
@@ -869,6 +894,8 @@ public sealed class PanelEngine
 
     public async Task StopSiteAsync(SiteDefinition site, CancellationToken ct = default)
     {
+        // 外网访问随站点停止一起断开（开关保留，下次启动站点会自动恢复）
+        await Tunnel.StopSiteAsync(site, ct).ConfigureAwait(false);
         if (site.Kind == SiteKind.Static) return;
         var key = SiteKey(site);
         if (GetProcess(key) is { } p)
@@ -1858,6 +1885,9 @@ $$;
             PanelLog.Info($"Start all: site {site.Name}");
             await StartSiteAsync(site, ct).ConfigureAwait(false);
         }
+        // 开启外网访问的站点在站点启动后恢复隧道（后台进行，不阻塞一键启动）
+        foreach (var site in sites.Where(s => s.TunnelEnabled))
+            Tunnel.ResumeInBackground(site);
         await RefreshAsync(ct).ConfigureAwait(false);
         if (failures.Count > 0)
             Error("部分服务启动失败：" + string.Join("；", failures.Distinct()));
@@ -1885,12 +1915,15 @@ $$;
         {
             ct.ThrowIfCancellationRequested();
             await StartSiteAsync(site, ct).ConfigureAwait(false);
+            if (site.TunnelEnabled) Tunnel.ResumeInBackground(site);
         }
         await RefreshAsync(ct).ConfigureAwait(false);
     }
 
     public async Task StopAllAsync(CancellationToken ct = default)
     {
+        // 先断开全部外网隧道，再停站点与服务
+        await Tunnel.StopAllAsync(ct).ConfigureAwait(false);
         foreach (var site in Config.Sites.Where(s => s.Kind != SiteKind.Static).ToList())
             await StopSiteAsync(site, ct).ConfigureAwait(false);
         foreach (ServiceKind k in Enum.GetValues<ServiceKind>())

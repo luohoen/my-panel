@@ -668,11 +668,13 @@ public sealed partial class RuntimeManager
         var viaRustup = kind == RuntimeKind.Rust && archive == ArchiveKind.Exe;
         var viaSqlServer = kind == RuntimeKind.SqlServer && archive == ArchiveKind.Exe;
         var viaOracle = kind == RuntimeKind.Oracle;
+        var viaCloudflared = kind == RuntimeKind.Cloudflared && archive == ArchiveKind.Exe;
         progress.Report(new InstallProgress
         {
             Message = viaRustup ? $"准备安装 Rust {version} 工具链…"
                 : viaSqlServer ? "正在准备 SQL Server 安装介质…"
                 : viaOracle ? "正在解压 Oracle 安装包…"
+                : viaCloudflared ? "正在准备 Cloudflare Tunnel 客户端…"
                 : "解压中…",
             Percent = viaRustup || viaSqlServer || viaOracle ? -1 : 94
         });
@@ -700,6 +702,15 @@ public sealed partial class RuntimeManager
             {
                 exe = await InstallOracleAsync(version, archivePath, targetDir, tempExtract, progress, ct)
                     .ConfigureAwait(false);
+            }
+            else if (viaCloudflared)
+            {
+                // Cloudflare Tunnel 官方只发单个免安装 exe，直接放进版本目录即可
+                Directory.CreateDirectory(targetDir);
+                var dest = Path.Combine(targetDir, "cloudflared.exe");
+                if (File.Exists(archivePath)) File.Copy(archivePath, dest, overwrite: true);
+                if (!File.Exists(dest)) throw new FileNotFoundException("cloudflared.exe 未下载成功", dest);
+                exe = dest;
             }
             else if (archive == ArchiveKind.Phar)
             {

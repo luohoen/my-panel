@@ -141,6 +141,7 @@ public sealed class InstalledApp : ObservableObject
         RuntimeKind.MariaDB => "Ma",
         RuntimeKind.SqlServer => "MS",
         RuntimeKind.Oracle => "Or",
+        RuntimeKind.Cloudflared => "CF",
         _ => "·"
     };
 }

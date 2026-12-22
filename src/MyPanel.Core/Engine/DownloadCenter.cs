@@ -141,6 +141,7 @@ public sealed class RuntimeDownloadTask : INotifyPropertyChanged
         RuntimeKind.MariaDB => "Ma",
         RuntimeKind.SqlServer => "MS",
         RuntimeKind.Oracle => "Or",
+        RuntimeKind.Cloudflared => "CF",
         _ => "·"
     };
 

@@ -325,6 +325,7 @@ public static class RuntimeNames
         RuntimeKind.MariaDB => "mariadb",
         RuntimeKind.SqlServer => "sqlserver",
         RuntimeKind.Oracle => "oracle",
+        RuntimeKind.Cloudflared => "cloudflared",
         _ => kind.ToString().ToLowerInvariant()
     };
 }

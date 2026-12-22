@@ -380,6 +380,19 @@ public static partial class RuntimeCatalog
                        + "纯 Ruby 与纯 gem 可以直接运行，包含 C 扩展的 gem 需要另装 MSYS2 开发工具包（在命令行运行 ridk install 按提示安装）。",
                 ProbeDirectories = [@"C:\Ruby40-x64", @"C:\Ruby33-x64", @"%LOCALAPPDATA%\Programs\Ruby"],
                 FallbackVersions = ["4.0.10", "3.4.5", "3.3.8"]
+            },
+            new()
+            {
+                Kind = RuntimeKind.Cloudflared, Category = RuntimeCategory.Tool,
+                Name = "Cloudflare Tunnel", Description = "内网穿透官方客户端，一键把本地站点发布到公网 HTTPS",
+                DefaultVersion = "2026.12.2", VersionChannel = "仅稳定版",
+                UrlTemplate = "https://github.com/cloudflare/cloudflared/releases/download/{version}/cloudflared-windows-amd64.exe",
+                Executable = "cloudflared.exe", VersionArguments = "--version",
+                Homepage = "https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/",
+                Note = "Cloudflare Tunnel 官方单文件客户端，免安装、不需要账号和域名；在网站列表点「外网」即可开启，"
+                       + "自动生成临时 HTTPS 公网地址（重启后地址会变化）；首次开启时自动下载。",
+                ProbeDirectories = [],
+                FallbackVersions = ["2026.12.2", "2026.12.1", "2026.11.1"]
             }
         };
         return list.ToDictionary(x => x.Kind);
@@ -450,6 +463,15 @@ public static partial class RuntimeCatalog
             return new DownloadSource(
                 d.UrlTemplate.Replace("{version}", v, StringComparison.Ordinal),
                 $"VSCode-{v}-win32-x64.zip", ArchiveKind.Zip, null);
+        }
+
+        // Cloudflare Tunnel 是单个免安装 exe，按版本直接取官方资产地址
+        if (kind == RuntimeKind.Cloudflared)
+        {
+            var v = version.TrimStart('v', 'V');
+            return new DownloadSource(
+                $"https://github.com/cloudflare/cloudflared/releases/download/{v}/cloudflared-windows-amd64.exe",
+                $"cloudflared-{v}-windows-amd64.exe", ArchiveKind.Exe, null);
         }
 
         var url = d.UrlTemplate
@@ -950,6 +972,7 @@ public static partial class RuntimeCatalog
                 RuntimeKind.MariaDB => await FetchMariaDbStableAsync(http, ct).ConfigureAwait(false),
                 RuntimeKind.SqlServer => await FetchSqlServerStableAsync(http, ct).ConfigureAwait(false),
                 RuntimeKind.Oracle => await FetchOracleStableAsync(http, ct).ConfigureAwait(false),
+                RuntimeKind.Cloudflared => await FetchCloudflaredStableAsync(http, ct).ConfigureAwait(false),
                 _ => []
             };
             return list.Count > 0 ? list : null;
@@ -1230,6 +1253,28 @@ public static partial class RuntimeCatalog
     /// <summary>Oracle：Oracle AI Database Free 目前仅一个 Windows 安装介质版本。</summary>
     private static Task<List<string>> FetchOracleStableAsync(HttpClient http, CancellationToken ct) =>
         Task.FromResult(new List<string> { "23.26.0" });
+
+    /// <summary>Cloudflare Tunnel：GitHub releases 的 tag 即日历版本号（2026.12.2），只取带 Windows amd64 exe 的正式版。</summary>
+    private static async Task<List<string>> FetchCloudflaredStableAsync(HttpClient http, CancellationToken ct)
+    {
+        var json = await http.GetStringAsync(
+            "https://api.github.com/repos/cloudflare/cloudflared/releases?per_page=30", ct).ConfigureAwait(false);
+        using var doc = JsonDocument.Parse(json);
+        var versions = new List<string>();
+        foreach (var item in doc.RootElement.EnumerateArray())
+        {
+            if (item.TryGetProperty("draft", out var draft) && draft.GetBoolean()) continue;
+            if (item.TryGetProperty("prerelease", out var pre) && pre.GetBoolean()) continue;
+            var v = (item.GetProperty("tag_name").GetString() ?? "").TrimStart('v', 'V');
+            if (!Regex.IsMatch(v, @"^\d+\.\d+\.\d+$")) continue;
+            if (item.TryGetProperty("assets", out var assets) &&
+                !assets.EnumerateArray().Any(a =>
+                    (a.GetProperty("name").GetString() ?? "")
+                    .Equals("cloudflared-windows-amd64.exe", StringComparison.OrdinalIgnoreCase))) continue;
+            versions.Add(v);
+        }
+        return LatestPerMinor(versions, 6);
+    }
 
     private static async Task<List<string>> FetchDbxStableAsync(HttpClient http, CancellationToken ct)
     {

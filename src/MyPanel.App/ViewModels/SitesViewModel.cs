@@ -16,6 +16,9 @@ public sealed class SiteRow : ObservableObject
     private string _portTooltip = "";
     private bool _isToggling;
     private bool _toggleStarting;
+    private TunnelState _tunnelState = TunnelState.Stopped;
+    private string _tunnelUrl = "";
+    private bool _tunnelEnabled;
 
     public SiteRow(SiteDefinition site) => Site = site;
 
@@ -71,6 +74,22 @@ public sealed class SiteRow : ObservableObject
         ? (_toggleStarting ? L.T("启动中…") : L.T("停止中…"))
         : (IsRunning ? L.T("停止") : L.T("启动"));
 
+    /// <summary>外网访问（Cloudflare Tunnel）状态，供行内「外网」按钮显示。</summary>
+    public TunnelState TunnelState => _tunnelState;
+    public bool TunnelRunning => _tunnelState is TunnelState.Running or TunnelState.Starting or TunnelState.Reconnecting;
+    public string TunnelUrl => _tunnelUrl;
+    public string TunnelButtonText => _tunnelState switch
+    {
+        TunnelState.Running => L.T("外网已开"),
+        TunnelState.Starting => L.T("外网启动中"),
+        TunnelState.Reconnecting => L.T("外网重连中"),
+        TunnelState.Error => L.T("外网异常"),
+        _ => L.T("外网")
+    };
+    public string TunnelTooltip => _tunnelState == TunnelState.Running && _tunnelUrl.Length > 0
+        ? _tunnelUrl
+        : L.T("外网访问");
+
     /// <summary>开始本行启停：立刻切到过渡状态，只影响这一行。</summary>
     public void BeginToggle(bool starting)
     {
@@ -108,6 +127,18 @@ public sealed class SiteRow : ObservableObject
         {
             OnPropertyChanged(nameof(IsRunning));
             OnPropertyChanged(nameof(ActionText));
+        }
+        var tunnel = engine.Tunnel.GetStatus(Site);
+        if (_tunnelState != tunnel.State || _tunnelUrl != tunnel.Url || _tunnelEnabled != Site.TunnelEnabled)
+        {
+            _tunnelState = tunnel.State;
+            _tunnelUrl = tunnel.Url;
+            _tunnelEnabled = Site.TunnelEnabled;
+            OnPropertyChanged(nameof(TunnelState));
+            OnPropertyChanged(nameof(TunnelRunning));
+            OnPropertyChanged(nameof(TunnelUrl));
+            OnPropertyChanged(nameof(TunnelButtonText));
+            OnPropertyChanged(nameof(TunnelTooltip));
         }
     }
 
@@ -161,6 +192,16 @@ public sealed class SitesViewModel : ObservableObject
         {
             if (p is SiteRow row && row.CanToggle) _ = ToggleAsync(row);
         });
+        OpenTunnelCommand = new RelayCommand(p =>
+        {
+            if (p is not SiteRow row) return;
+            var window = new TunnelWindow(_engine, row.Site)
+            {
+                Owner = Application.Current.MainWindow
+            };
+            window.ShowDialog();
+            Refresh();
+        });
         OpenCommand = new RelayCommand(p =>
         {
             if (p is not SiteRow row) return;
@@ -199,6 +240,7 @@ public sealed class SitesViewModel : ObservableObject
     public AsyncCommand EditCommand { get; }
     public AsyncCommand DeleteCommand { get; }
     public RelayCommand ToggleCommand { get; }
+    public RelayCommand OpenTunnelCommand { get; }
     public RelayCommand OpenCommand { get; }
     public RelayCommand BrowseCommand { get; }
     public RelayCommand LogCommand { get; }
@@ -250,7 +292,13 @@ public sealed class SitesViewModel : ObservableObject
         row.BeginToggle(starting);
         try
         {
-            if (starting) await _engine.StartSiteAsync(row.Site);
+            if (starting)
+            {
+                var started = await _engine.StartSiteAsync(row.Site);
+                // 已开启外网访问的站点重新启动后自动恢复隧道（后台进行，地址会重新生成）
+                if (started && row.Site.TunnelEnabled)
+                    _ = _engine.Tunnel.EnsureRunningAsync(row.Site);
+            }
             else await _engine.StopSiteAsync(row.Site);
             if (_engine.LastError is { } msg) _error(msg);
             await _engine.RefreshAsync();
@@ -315,6 +363,7 @@ public sealed class SitesViewModel : ObservableObject
         row.Site.RewriteRules = edited.RewriteRules;
         row.Site.AutoStart = edited.AutoStart;
         row.Site.Enabled = edited.Enabled;
+        row.Site.TunnelEnabled = edited.TunnelEnabled;
         row.NotifyDefinitionChanged();
         await _engine.UpdateSiteAsync(row.Site, previousVersion, previousPort, wasRunning)
             .ConfigureAwait(true);
@@ -354,6 +403,7 @@ public static class SiteCloneExtensions
         RewriteRules = s.RewriteRules,
         AutoStart = s.AutoStart,
         Enabled = s.Enabled,
+        TunnelEnabled = s.TunnelEnabled,
         CreatedSample = s.CreatedSample
     };
 }

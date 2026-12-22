@@ -132,6 +132,7 @@ public sealed class RuntimeKindBrushConverter : IValueConverter
             RuntimeKind.MariaDB => Soft ? UiPalette.CyanSoft : UiPalette.Cyan,
             RuntimeKind.SqlServer => Soft ? UiPalette.AccentSoft : UiPalette.Accent,
             RuntimeKind.Oracle => Soft ? UiPalette.OrangeSoft : UiPalette.Orange,
+            RuntimeKind.Cloudflared => Soft ? UiPalette.OrangeSoft : UiPalette.Orange,
             _ => Soft ? UiPalette.GraySoft : UiPalette.Gray
         } : Soft ? UiPalette.GraySoft : UiPalette.Gray;
 

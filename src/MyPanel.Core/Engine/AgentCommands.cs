@@ -368,6 +368,7 @@ public static class AgentCommands
             "mariadb" => RuntimeKind.MariaDB,
             "sqlserver" or "mssql" or "sql" => RuntimeKind.SqlServer,
             "oracle" => RuntimeKind.Oracle,
+            "cloudflared" or "cloudflare" or "cloudflare-tunnel" => RuntimeKind.Cloudflared,
             _ => default
         };
         return Enum.IsDefined(kind);

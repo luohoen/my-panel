@@ -1202,5 +1202,52 @@ public static class Strings
         ["发现新版本 {version}，正在下载 {percent}%"] = "New version {version} found, downloading {percent}%",
         ["新版本 {version} 已就绪，点击更新"] = "Version {version} is ready, click to update",
         ["发现新版本 {version}，点击更新"] = "New version {version} found, click to update",
+
+        // ---- 内网穿透（Cloudflare Tunnel 外网访问）----
+        ["内网穿透官方客户端，一键把本地站点发布到公网 HTTPS"] =
+            "Official intranet-penetration client: publish a local site to public HTTPS in one click",
+        ["Cloudflare Tunnel 官方单文件客户端，免安装、不需要账号和域名；在网站列表点「外网」即可开启，自动生成临时 HTTPS 公网地址（重启后地址会变化）；首次开启时自动下载。"] =
+            "Official single-file Cloudflare Tunnel client with no installer, account or domain required; click \"Public\" in the Sites list to enable, and a temporary HTTPS public address is generated automatically (the address changes after a restart); downloaded automatically the first time it is enabled.",
+        ["外网访问"] = "External access",
+        ["外网"] = "Public",
+        ["外网已开"] = "Public",
+        ["外网启动中"] = "Starting…",
+        ["外网重连中"] = "Reconnecting…",
+        ["外网异常"] = "Error",
+        ["开启外网访问"] = "Enable external access",
+        ["关闭外网访问"] = "Disable external access",
+        ["未开启"] = "Off",
+        ["已暂停"] = "Paused",
+        ["重连中"] = "Reconnecting",
+        ["公网地址已生成，外网可直接访问"] = "Public address is ready and accessible from the internet",
+        ["连接中断，正在自动重连…"] = "Connection lost, reconnecting automatically…",
+        ["站点未运行，启动站点后会自动恢复外网访问"] =
+            "The site is not running; external access resumes when the site starts",
+        ["开启后会生成一个临时公网地址"] = "A temporary public address will be generated after enabling",
+        ["开启外网访问失败，请检查网络连接"] =
+            "Failed to enable external access; check your network connection",
+        ["临时公网地址，面板重启后会变化"] =
+            "Temporary public address; it changes after MyPanel restarts",
+        ["复制地址"] = "Copy URL",
+        ["已复制"] = "Copied",
+        ["正在下载 Cloudflare Tunnel…"] = "Downloading Cloudflare Tunnel…",
+        ["正在准备外网访问…"] = "Preparing external access…",
+        ["正在获取外网地址…"] = "Getting the public address…",
+        ["正在重连…"] = "Reconnecting…",
+        ["站点已禁用，无法开启外网访问"] = "The site is disabled; external access cannot be enabled",
+        ["站点未分配独立访问端口"] = "The site has no dedicated access port",
+        ["站点启动失败"] = "Failed to start the site",
+        ["未找到 cloudflared.exe，请重新开启外网访问"] =
+            "cloudflared.exe not found; please enable external access again",
+        ["Cloudflare Tunnel 进程提前退出"] = "Cloudflare Tunnel exited unexpectedly",
+        ["获取外网地址超时，请检查网络连接"] =
+            "Timed out getting the public address; check your network connection",
+        ["Cloudflare Tunnel 启动失败"] = "Cloudflare Tunnel failed to start",
+        ["外网访问已随站点停止，启动站点后自动恢复"] =
+            "External access stopped with the site and resumes when the site starts",
+        ["Cloudflare 暂时限制了快速隧道申请（429），请稍后再试"] =
+            "Cloudflare is temporarily limiting quick tunnel requests (429); please try again later",
+        ["申请公网地址失败，请检查网络连接后重试"] =
+            "Failed to request a public address; check your network connection and try again",
     };
 }
