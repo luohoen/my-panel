@@ -1249,5 +1249,6 @@ public static class Strings
             "Cloudflare is temporarily limiting quick tunnel requests (429); please try again later",
         ["申请公网地址失败，请检查网络连接后重试"] =
             "Failed to request a public address; check your network connection and try again",
+        ["取消下载"] = "Cancel download",
     };
 }

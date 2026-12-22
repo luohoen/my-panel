@@ -60,6 +60,8 @@ public sealed partial class TunnelService : IDisposable
     private readonly object _gate = new();
     private readonly Dictionary<string, SiteSession> _sessions = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, TunnelStatus> _status = new(StringComparer.OrdinalIgnoreCase);
+    // 每个站点正在进行的「开启外网访问」取消源：下载客户端 / 等公网地址时点取消或关闭可立即中止
+    private readonly Dictionary<string, CancellationTokenSource> _enabling = new(StringComparer.OrdinalIgnoreCase);
     private readonly SemaphoreSlim _opLock = new(1, 1);
     private bool _disposed;
 
@@ -91,9 +93,21 @@ public sealed partial class TunnelService : IDisposable
         return match.Success ? match.Value.ToLowerInvariant() : null;
     }
 
+    /// <summary>取消某站点正在进行的「开启外网访问」（含下载客户端、等待公网地址）。</summary>
+    public void CancelEnable(string siteId)
+    {
+        if (string.IsNullOrEmpty(siteId)) return;
+        CancellationTokenSource? cts;
+        lock (_gate) _enabling.TryGetValue(siteId, out cts);
+        try { cts?.Cancel(); } catch { /* 已释放 */ }
+    }
+
+    public void CancelEnable(SiteDefinition site) => CancelEnable(site?.Id ?? "");
+
     /// <summary>
     /// 开启某站点的外网访问：记住开关、分配独立访问端口、确保站点已启动、
     /// 按需下载 cloudflared 并等待公网地址就绪；任何一步失败都会回滚开关并返回 false。
+    /// 下载与等待过程中可通过 <see cref="CancelEnable(string)"/> 或取消令牌随时中止。
     /// </summary>
     public async Task<bool> EnableAsync(SiteDefinition site, CancellationToken ct = default)
     {
@@ -104,40 +118,69 @@ public sealed partial class TunnelService : IDisposable
             return false;
         }
 
-        await _opLock.WaitAsync(ct).ConfigureAwait(false);
+        var enableCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        lock (_gate)
+        {
+            // 同一站点重复开启时，先取消旧的一次
+            if (_enabling.TryGetValue(site.Id, out var prev)) { try { prev.Cancel(); } catch { } }
+            _enabling[site.Id] = enableCts;
+        }
+        var token = enableCts.Token;
+        var flagSet = false;
         try
         {
-            if (HasRunningSession(site.Id)) return true;
-
-            site.TunnelEnabled = true;
-            // 开启外网访问需要站点专属监听端口：vhost 会在该端口上 listen ... default_server，
-            // 这样隧道请求不依赖 Host 头，也不会串到其它站点。
-            _engine.NormalizeSiteAccessPorts();
-            _engine.Save();
-            _engine.RegenerateNginx();
-            if (site.AccessPort <= 0)
+            await _opLock.WaitAsync(token).ConfigureAwait(false);
+            try
             {
-                RollbackFlag(site);
-                SetStatus(site.Id, TunnelState.Error, message: "站点未分配独立访问端口");
-                return false;
+                if (HasRunningSession(site.Id)) return true;
+
+                site.TunnelEnabled = true;
+                flagSet = true;
+                // 开启外网访问需要站点专属监听端口：vhost 会在该端口上 listen ... default_server，
+                // 这样隧道请求不依赖 Host 头，也不会串到其它站点。
+                _engine.NormalizeSiteAccessPorts();
+                _engine.Save();
+                _engine.RegenerateNginx();
+                if (site.AccessPort <= 0)
+                {
+                    RollbackFlag(site);
+                    flagSet = false;
+                    SetStatus(site.Id, TunnelState.Error, message: "站点未分配独立访问端口");
+                    return false;
+                }
+                return await EnsureRunningCoreAsync(site, token, rollbackOnFailure: true, startSiteIfNeeded: true)
+                    .ConfigureAwait(false);
             }
-            return await EnsureRunningCoreAsync(site, ct, rollbackOnFailure: true, startSiteIfNeeded: true)
-                .ConfigureAwait(false);
+            finally
+            {
+                _opLock.Release();
+            }
         }
         catch (OperationCanceledException)
         {
+            // 用户点了「取消下载」/「关闭外网访问」：回滚开关、回收端口，保持未开启状态
+            if (flagSet && site.TunnelEnabled)
+            {
+                RollbackFlag(site);
+                SetStatus(site.Id, TunnelState.Stopped);
+            }
             throw;
         }
         catch (Exception ex)
         {
             PanelLog.Warn($"Failed to enable tunnel for site {site.Name}: {ex.Message}");
-            RollbackFlag(site);
+            if (flagSet && site.TunnelEnabled) RollbackFlag(site);
             SetStatus(site.Id, TunnelState.Error, message: ex.Message);
             return false;
         }
         finally
         {
-            _opLock.Release();
+            lock (_gate)
+            {
+                if (_enabling.TryGetValue(site.Id, out var current) && ReferenceEquals(current, enableCts))
+                    _enabling.Remove(site.Id);
+            }
+            try { enableCts.Dispose(); } catch { /* 已释放 */ }
         }
     }
 
@@ -151,17 +194,32 @@ public sealed partial class TunnelService : IDisposable
         if (site is null || !site.Enabled || !site.TunnelEnabled) return false;
         if (_engine.SiteState(site) != RunState.Running) return false;
         if (HasRunningSession(site.Id)) return true;
-        await _opLock.WaitAsync(ct).ConfigureAwait(false);
+        var ensureCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        lock (_gate)
+        {
+            if (_enabling.TryGetValue(site.Id, out var prev)) { try { prev.Cancel(); } catch { } }
+            _enabling[site.Id] = ensureCts;
+        }
+        var token = ensureCts.Token;
         try
         {
-            if (!site.Enabled || !site.TunnelEnabled) return false;
-            if (_engine.SiteState(site) != RunState.Running) return false;
-            if (HasRunningSession(site.Id)) return true;
-            return await EnsureRunningCoreAsync(site, ct, rollbackOnFailure: false, startSiteIfNeeded: false)
-                .ConfigureAwait(false);
+            await _opLock.WaitAsync(token).ConfigureAwait(false);
+            try
+            {
+                if (!site.Enabled || !site.TunnelEnabled) return false;
+                if (_engine.SiteState(site) != RunState.Running) return false;
+                if (HasRunningSession(site.Id)) return true;
+                return await EnsureRunningCoreAsync(site, token, rollbackOnFailure: false, startSiteIfNeeded: false)
+                    .ConfigureAwait(false);
+            }
+            finally
+            {
+                _opLock.Release();
+            }
         }
         catch (OperationCanceledException)
         {
+            if (GetStatus(site.Id).State == TunnelState.Starting) SetStatus(site.Id, TunnelState.Stopped);
             throw;
         }
         catch (Exception ex)
@@ -172,7 +230,12 @@ public sealed partial class TunnelService : IDisposable
         }
         finally
         {
-            _opLock.Release();
+            lock (_gate)
+            {
+                if (_enabling.TryGetValue(site.Id, out var current) && ReferenceEquals(current, ensureCts))
+                    _enabling.Remove(site.Id);
+            }
+            try { ensureCts.Dispose(); } catch { /* 已释放 */ }
         }
     }
 
@@ -200,6 +263,9 @@ public sealed partial class TunnelService : IDisposable
     public async Task DisableAsync(SiteDefinition site, CancellationToken ct = default)
     {
         if (site is null) return;
+        // 如果这个站点此刻正在开启（下载客户端 / 等公网地址），先取消它再拿锁：
+        // 否则关闭会一直卡在等下载结束，界面看起来就像卡死
+        CancelEnable(site.Id);
         await _opLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
@@ -227,6 +293,7 @@ public sealed partial class TunnelService : IDisposable
         if (site is null) return;
         try
         {
+            CancelEnable(site.Id);
             await _opLock.WaitAsync(ct).ConfigureAwait(false);
             try { await StopSessionAsync(site.Id, ct).ConfigureAwait(false); }
             finally { _opLock.Release(); }
@@ -240,6 +307,7 @@ public sealed partial class TunnelService : IDisposable
         if (site is null) return;
         try
         {
+            CancelEnable(site.Id);
             await _opLock.WaitAsync().ConfigureAwait(false);
             try
             {
@@ -260,8 +328,15 @@ public sealed partial class TunnelService : IDisposable
     public async Task StopAllAsync(CancellationToken ct = default)
     {
         List<string> ids;
-        lock (_gate) ids = _sessions.Keys.ToList();
-        if (ids.Count == 0) return;
+        List<string> enabling;
+        lock (_gate)
+        {
+            ids = _sessions.Keys.ToList();
+            enabling = _enabling.Keys.ToList();
+        }
+        if (ids.Count == 0 && enabling.Count == 0) return;
+        // 先把仍在下载 / 开启中的隧道取消掉，避免退出或更新安装被下载拖住
+        foreach (var id in enabling) CancelEnable(id);
         await _opLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {

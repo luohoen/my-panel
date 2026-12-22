@@ -26,7 +26,8 @@ public sealed class TunnelViewModel : ObservableObject
     {
         _engine = engine;
         _site = site;
-        ToggleCommand = new AsyncCommand(() => ToggleAsync(), ex => SetError(ex.Message));
+        // 不用 AsyncCommand：开启/下载途中按钮要能立刻响应「取消」，不能被命令自身的运行锁挡住
+        ToggleCommand = new RelayCommand(() => _ = ToggleAsync());
         CopyCommand = new RelayCommand(Copy);
         Refresh();
     }
@@ -34,7 +35,7 @@ public sealed class TunnelViewModel : ObservableObject
     public string WindowTitle => $"{L.T("外网访问")} · {_site.Name}";
     public string SiteName => _site.Name;
 
-    public AsyncCommand ToggleCommand { get; }
+    public RelayCommand ToggleCommand { get; }
     public RelayCommand CopyCommand { get; }
 
     public bool IsBusy
@@ -48,11 +49,16 @@ public sealed class TunnelViewModel : ObservableObject
         }
     }
 
-    public bool CanToggle => !_busy;
-    public string PrimaryText => _busy ? L.T("处理中…")
-        : _status.State is TunnelState.Starting or TunnelState.Running or TunnelState.Reconnecting
-            ? L.T("关闭外网访问")
-            : L.T("开启外网访问");
+    /// <summary>正在下载 / 等待公网地址时也允许点击按钮，用来随时取消本次开启。</summary>
+    public bool CanToggle => !_busy || _status.State == TunnelState.Starting;
+
+    public string PrimaryText =>
+        _status.State == TunnelState.Starting
+            ? (ShowProgress ? L.T("取消下载") : L.T("取消"))
+            : _busy ? L.T("处理中…")
+            : _status.State is TunnelState.Running or TunnelState.Reconnecting
+                ? L.T("关闭外网访问")
+                : L.T("开启外网访问");
 
     public string StatusText => _status.State switch
     {
@@ -154,11 +160,17 @@ public sealed class TunnelViewModel : ObservableObject
         OnPropertyChanged(nameof(ShowProgress));
         OnPropertyChanged(nameof(ProgressText));
         OnPropertyChanged(nameof(PrimaryText));
+        OnPropertyChanged(nameof(CanToggle));
     }
 
     private async Task ToggleAsync()
     {
-        if (_busy) return;
+        if (_busy)
+        {
+            // 正在开启 / 下载客户端：此时按钮是「取消下载」，立即中止本次开启，由原任务负责收尾
+            if (_status.State == TunnelState.Starting) _engine.Tunnel.CancelEnable(_site);
+            return;
+        }
         SetError("");
         IsBusy = true;
         Refresh();
@@ -167,6 +179,7 @@ public sealed class TunnelViewModel : ObservableObject
             var state = _engine.Tunnel.GetStatus(_site).State;
             if (state is TunnelState.Starting or TunnelState.Running or TunnelState.Reconnecting)
             {
+                // 关闭外网访问会先取消正在进行的下载 / 开启，再立刻收回端口
                 await _engine.Tunnel.DisableAsync(_site).ConfigureAwait(true);
             }
             else
@@ -180,6 +193,10 @@ public sealed class TunnelViewModel : ObservableObject
                         : L.T("开启外网访问失败，请检查网络连接"));
                 }
             }
+        }
+        catch (OperationCanceledException)
+        {
+            // 用户在下载途中点了取消：安静回到未开启状态，不弹错误
         }
         catch (Exception ex)
         {
