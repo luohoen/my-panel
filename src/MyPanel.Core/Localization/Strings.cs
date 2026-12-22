@@ -99,6 +99,9 @@ public static class Strings
             ["校验 SHA256…"] = "Verifying SHA256…",
             ["解压中…"] = "Extracting…",
             ["引导 pip…"] = "Bootstrapping pip…",
+            ["配置 pip 与虚拟环境…"] = "Configuring pip and venv…",
+            ["pip 与 venv 已就绪"] = "pip and venv are ready",
+            ["pip 未能就绪（python 本体仍可使用）"] = "pip could not be prepared (Python itself still works)",
             ["pip 引导完成"] = "pip bootstrap complete",
             ["打开 "] = "Open ",
             ["已用记事本打开"] = "Opened with Notepad: ",
@@ -587,7 +590,10 @@ public static class Strings
         ["PHP 8.x，Nginx FastCGI 模式"] = "PHP 8.x, Nginx FastCGI mode",
         ["PHP 站点由 php-cgi.exe FastCGI 托管，无需启动命令"] = "PHP sites are hosted by php-cgi.exe via FastCGI; no startup command needed",
         ["Web 服务器"] = "Web servers",
-        ["embeddable 版本不含 pip，安装时会自动下载 get-pip.py 引导。"] = "The embeddable build has no pip; get-pip.py is downloaded automatically during install.",
+        ["使用官方 NuGet 包，含完整标准库、pip 与 venv，解压即用、无需联网引导；"] =
+            "Uses the official NuGet package with the full standard library, pip and venv; works out of the box with no online bootstrap.",
+        ["PATH 指向版本目录与 Scripts，新开命令行窗口即可直接用 python / pip，python -m venv 也能离线创建虚拟环境。"] =
+            "PATH includes the version folder and Scripts so python / pip work in any new terminal, and python -m venv creates virtual environments offline.",
         ["hosts 同步"] = "Hosts sync",
         ["initdb / pg_ctl 不允许以管理员身份运行，请用普通用户启动本程序。"] = "initdb / pg_ctl refuse to run as administrator; start this program as a normal user.",
         ["initdb / pg_ctl 不允许管理员权限，请以普通用户运行 MyPanel。"] = "initdb / pg_ctl disallow admin rights; run MyPanel as a normal user.",
@@ -701,9 +707,15 @@ public static class Strings
         ["清空 logs 目录下的所有日志文件？"] = "Clear all log files in the logs folder?",
         ["点「检查更新」拉取官方版本。"] = "Click Check for updates to fetch official versions.",
         ["点「用记事本打开」，改完在记事本里保存即可；服务类配置需重启对应服务后生效。"] = "Click Open with Notepad and save there; service configs require a service restart.",
-        ["版本列表实时读取 go.dev/dl/?mode=json。"] = "Version list is read live from go.dev/dl/?mode=json.",
+        ["版本列表实时读取 go.dev/dl/?mode=json；装好即可直接 go build / go run / go test，"] =
+            "Version list is read live from go.dev/dl/?mode=json; go build / go run / go test work right after install,",
+        ["GOOS / GOARCH 与 GOPATH 保持官方默认，go install 装好的工具目录也会写进 PATH。"] =
+            "GOOS / GOARCH and GOPATH keep their official defaults, and the go install tool folder is added to PATH.",
         ["版本列表实时读取 nodejs.org/dist/index.json。"] = "Version list is read live from nodejs.org/dist/index.json.",
-        ["版本列表来自 PHP 官方 releases.json，自动选择 NTS x64 构建。"] = "Version list comes from the official PHP releases.json, selecting NTS x64 builds automatically.",
+        ["版本列表来自 PHP 官方 releases.json，自动选择 NTS x64 构建。"] =
+            "Version list comes from the official PHP releases.json, selecting NTS x64 builds automatically.",
+        ["安装后自动生成 php.ini 并启用 curl / openssl / mbstring / zip 等常用扩展，命令行 php 与 Composer 装好即可直接用。"] =
+            "A php.ini with common extensions (curl / openssl / mbstring / zip and more) is generated on install, so php CLI and Composer work right away.",
         ["版本自检失败："] = "Version check failed: ",
         ["移出环境变量"] = "Remove from PATH",
         ["稍后"] = "Later",
@@ -1012,9 +1024,13 @@ public static class Strings
         ["仅稳定版 SDK"] = "Stable SDK only",
         ["仅稳定版（偶数分支）"] = "Stable only (even branches)",
         ["仅稳定版（随面板更新）"] = "Stable only (updated with panel)",
-        ["官方 Windows embeddable 包（自动引导 pip）"] = "Official Windows embeddable package (pip bootstrapped automatically)",
+        ["官方完整版（含 pip、venv 与完整标准库）"] = "Official full build (includes pip, venv and the full standard library)",
         ["官方 Windows x64 zip（含 npm）"] = "Official Windows x64 zip (includes npm)",
-        ["官方 rustup 工具链（rustc + cargo，MSVC x64）"] = "Official rustup toolchain (rustc + cargo, MSVC x64)",
+        ["官方 rustup 工具链（rustc + cargo + clippy + rustfmt）"] = "Official rustup toolchain (rustc + cargo + clippy + rustfmt)",
+        ["同时装上 clippy / rustfmt，装好即可直接 cargo build / cargo run / cargo test；"] =
+            "Includes clippy / rustfmt so cargo build / cargo run / cargo test work right away;",
+        ["检测到 Visual Studio C++ 工具集时使用 MSVC 目标，否则自动改用自带链接器的 GNU 目标，没装 VS 也能编译；"] =
+            "Uses the MSVC target when Visual Studio C++ tools are detected, otherwise the GNU target with a bundled linker so builds work without Visual Studio;",
         ["采用 RubyInstaller 官方 x64 7z 便携包（无需安装器、不写注册表），"] =
             "Uses the official RubyInstaller x64 7z portable package (no installer, no registry writes),",
         ["不需要单独安装 MongoDB Shell，装好即可用 mongod。"] = "No separate MongoDB Shell installation is needed; mongod works right away.",
@@ -1026,8 +1042,10 @@ public static class Strings
             "PATH points to the real toolchain bin folder so rustc / cargo work directly; uninstalling removes the whole folder.",
         ["网站列表的每一行会出现「VS Code」按钮，直接打开该站点的项目目录。"] =
             "each row in the site list shows a VS Code button to open that site's project folder.",
-        ["新开命令行窗口即可直接使用 composer 命令，不用手动设置。"] =
-            "composer works in any new terminal window without manual setup.",
+        ["新开命令行窗口即可直接使用 composer 命令，不用手动设置；"] =
+            "composer works in any new terminal window without manual setup;",
+        ["composer global require 装的工具目录也会写进 PATH。"] =
+            "the folder for composer global require tools is added to PATH as well.",
         ["新开命令行窗口即可直接使用 mvn 命令，不用手动设置。"] =
             "mvn works in any new terminal window without manual setup.",
         ["安装后新开命令行窗口即可直接使用 git 命令，不写注册表、不改系统设置。"] =
@@ -1039,9 +1057,15 @@ public static class Strings
         ["命令行可直接用 caddy run / caddy file-server 等。"] = "Use caddy run / caddy file-server etc. from the command line.",
         ["启动时设置 CATALINA_HOME 为版本目录，用 bin\\startup.bat 运行。"] =
             "CATALINA_HOME is set to the version folder on start; run bin\\startup.bat.",
-        ["新开命令行窗口即可直接用 dotnet 命令。"] = "dotnet works directly in any new terminal window.",
-        ["用系统自带 bsdtar 解压；PATH 指向版本目录，新开命令行窗口即可用 ruby / gem。"] =
-            "Extracted with the built-in bsdtar; PATH points to the version folder so ruby / gem work in any new terminal window.",
+        ["新开命令行窗口即可直接用 dotnet 命令；"] = "dotnet works directly in any new terminal window;",
+        ["内置控制台 / ASP.NET Core / Windows 桌面运行时与引用包，web、控制台、WinForms / WPF 项目都能直接 dotnet build / run；"] =
+            "Includes the console / ASP.NET Core / Windows Desktop runtimes and reference packs, so web, console, WinForms and WPF projects build and run with dotnet directly;",
+        ["dotnet tool install -g 装好的工具目录也会写进 PATH。"] =
+            "the folder for dotnet tool install -g tools is added to PATH as well.",
+        ["用系统自带 bsdtar 解压；PATH 指向版本目录，新开命令行窗口即可用 ruby / gem / bundle；"] =
+            "Extracted with the built-in bsdtar; PATH points to the version folder so ruby / gem / bundle work in any new terminal window;",
+        ["纯 Ruby 与纯 gem 可以直接运行，包含 C 扩展的 gem 需要另装 MSYS2 开发工具包（在命令行运行 ridk install 按提示安装）。"] =
+            "Pure Ruby and pure-Ruby gems run directly; gems with C extensions need the MSYS2 development kit (run ridk install and follow the prompts).",
         ["\n是否继续？"] = "\nContinue?",
         ["\n与其它站点域名重复，已分配独立访问端口；请点「打开」访问，只输域名会落到第一个站点"] =
             "\nThis domain duplicates another site, so a dedicated access port was assigned. Click Open to visit it; entering only the domain will open the first site.",

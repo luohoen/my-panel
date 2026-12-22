@@ -132,6 +132,13 @@ public sealed partial class RuntimeManager
         // Maven / Tomcat 等依赖它的工具命令行始终可用；不再要求必须先装过 Maven 才写。
         if (instance.Kind == RuntimeKind.Java) SyncJavaHome(instance);
         if (instance.Kind == RuntimeKind.Tomcat) SyncTomcatHome(instance);
+        // PHP 默认版本没有 php.ini 时补一份并启用常用扩展：官方 zip 不带 php.ini，
+        // 不补的话命令行 php 没有任何扩展，Composer / 连数据库都会失败。导入的本机目录不动。
+        if (instance.Kind == RuntimeKind.Php && !instance.Imported)
+        {
+            try { Scaffold.EnsurePhpIni(RootOf(instance)); }
+            catch (Exception ex) { PanelLog.Warn($"Failed to prepare php.ini: {ex.Message}"); }
+        }
         Changed?.Invoke();
         PanelLog.Info($"Default version: {instance.DisplayName} -> {newDir} ({PathResultEn(result)})");
         return result;
@@ -164,14 +171,43 @@ public sealed partial class RuntimeManager
 
     /// <summary>
     /// 单个实例需要写进 PATH 的附加目录（除可执行文件所在目录外）：
-    /// Python 的 pip / 控制台脚本装在 Scripts 目录，不写进 PATH 的话新终端里找不到 pip 等命令。
+    /// Python 的 pip / 控制台脚本装在 Scripts 目录；Go 的 go install 产物在 %USERPROFILE%\go\bin；
+    /// .NET 的 dotnet tool install -g 产物在 %USERPROFILE%\.dotnet\tools；
+    /// Composer 的 composer global require 产物在 %APPDATA%\Composer\vendor\bin。
+    /// 不写进 PATH 的话，新终端里找不到这些命令。
     /// </summary>
     public static IReadOnlyList<string> ExtraPathDirsOf(RuntimeInstance instance, string runtimeDir)
     {
         var dirs = new List<string>();
-        if (instance.Kind == RuntimeKind.Python)
-            dirs.Add(Path.Combine(runtimeDir, "Scripts"));
+        switch (instance.Kind)
+        {
+            case RuntimeKind.Python:
+                dirs.Add(Path.Combine(runtimeDir, "Scripts"));
+                break;
+            case RuntimeKind.Go:
+                dirs.Add(Path.Combine(UserProfileDir(), "go", "bin"));
+                break;
+            case RuntimeKind.DotNet:
+                dirs.Add(Path.Combine(UserProfileDir(), ".dotnet", "tools"));
+                break;
+            case RuntimeKind.Composer:
+                dirs.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                    "Composer", "vendor", "bin"));
+                break;
+            case RuntimeKind.Rust:
+                // 直接运行工具链里的 cargo（不设 CARGO_HOME）时，cargo install 的产物在用户目录 .cargo\bin
+                dirs.Add(Path.Combine(UserProfileDir(), ".cargo", "bin"));
+                break;
+        }
         return dirs;
+    }
+
+    private static string UserProfileDir()
+    {
+        var profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        return string.IsNullOrWhiteSpace(profile)
+            ? Environment.GetEnvironmentVariable("USERPROFILE") ?? ""
+            : profile;
     }
 
     /// <summary>只做 PATH 替换，不改配置：供并发安装时先登记、锁外再写注册表。</summary>
@@ -677,7 +713,16 @@ public sealed partial class RuntimeManager
                         throw new NotSupportedException("暂不支持 .exe 安装包，请使用「导入本地目录」安装已解压的版本。");
                 }
 
-                Fs.Flatten(tempExtract, staging);
+                // Python 的官方 NuGet 包（.nupkg 本质是 zip）把全部文件放在 tools 子目录下，
+                // 其它压缩包则可能带一层根目录或本身就是扁平的，统一交给 Flatten 摊平到安装根目录
+                var extractSource = tempExtract;
+                if (kind == RuntimeKind.Python)
+                {
+                    var tools = Path.Combine(tempExtract, "tools");
+                    if (Directory.Exists(tools) && File.Exists(Path.Combine(tools, "python.exe")))
+                        extractSource = tools;
+                }
+                Fs.Flatten(extractSource, staging);
                 var exeName = Path.GetFileName(descriptor.Executable.Replace('/', '\\'));
                 var stagedExe = Path.Combine(staging, descriptor.Executable.Replace('/', Path.DirectorySeparatorChar));
                 if (!File.Exists(stagedExe))
@@ -689,8 +734,19 @@ public sealed partial class RuntimeManager
 
             if (kind == RuntimeKind.Python)
             {
-                progress.Report(new InstallProgress { Message = "引导 pip…", Percent = 96 });
-                await BootstrapPipAsync(targetDir, exe, progress, ct).ConfigureAwait(false);
+                progress.Report(new InstallProgress { Message = "配置 pip 与虚拟环境…", Percent = 96 });
+                await PreparePythonAsync(targetDir, exe, progress, ct).ConfigureAwait(false);
+            }
+            if (kind == RuntimeKind.Php)
+            {
+                // 官方 PHP zip 只有 php.ini-production / php.ini-development，没有 php.ini：
+                // 不生成一份并启用常用扩展的话，命令行 php 什么扩展都没有，Composer 和连数据库都会失败
+                try
+                {
+                    Scaffold.EnsurePhpIni(targetDir);
+                    PanelLog.Info($"Prepared php.ini with default extensions: {targetDir}");
+                }
+                catch (Exception ex) { PanelLog.Warn($"Failed to prepare php.ini: {ex.Message}"); }
             }
             if (kind == RuntimeKind.Maven && Resolve(RuntimeKind.Java) is { } javaInstance)
             {
@@ -945,27 +1001,145 @@ public sealed partial class RuntimeManager
         File.Move(part, file, overwrite: true);
     }
 
-    private static async Task BootstrapPipAsync(string dir, string pythonExe,
+    /// <summary>
+    /// 安装后的 Python 工具链准备：让 pip、pip 命令与 venv 立即可用。
+    /// 官方 NuGet 包自带完整标准库 + pip 模块 + ensurepip 内置 wheel（含 venv），全程离线：
+    /// 用内置 wheel 生成 Scripts\pip.exe 即可，不再依赖联网下载 get-pip.py（国内网络经常超时）。
+    /// 自定义 zip 若是官方 embeddable 包（没有 ensurepip），再退回下载 get-pip.py 引导。
+    /// </summary>
+    private static async Task PreparePythonAsync(string dir, string pythonExe,
         IProgress<InstallProgress> progress, CancellationToken ct)
     {
         try
         {
-            foreach (var pth in Directory.EnumerateFiles(dir, "python*._pth"))
+            EnsurePthImportsSite(dir);
+            var scripts = Path.Combine(dir, "Scripts");
+            Directory.CreateDirectory(scripts);
+            var bundled = FindBundledPipWheel(dir);
+            if (bundled is not null)
             {
-                var text = File.ReadAllText(pth, Encoding.UTF8);
-                if (!text.Contains("import site", StringComparison.OrdinalIgnoreCase))
-                    File.AppendAllText(pth, Environment.NewLine + "import site" + Environment.NewLine, Encoding.UTF8);
+                // 官方完整版：pip 模块已经就位，只差命令行入口；离线重装内置 wheel 生成 pip.exe
+                if (!File.Exists(Path.Combine(scripts, "pip.exe")))
+                {
+                    var result = Fs.RunAndCapture(pythonExe,
+                        $"-m pip install --no-index --no-deps --force-reinstall --no-warn-script-location \"{bundled}\"",
+                        120000);
+                    PanelLog.Info("pip launcher result: " + (result.Length > 300 ? result[..300] : result));
+                }
             }
-            using var http = RuntimeCatalog.CreateClient();
-            http.Timeout = TimeSpan.FromMinutes(3);
-            var getPip = Path.Combine(dir, "get-pip.py");
-            var script = await http.GetStringAsync("https://bootstrap.pypa.io/get-pip.py", ct).ConfigureAwait(false);
-            await File.WriteAllTextAsync(getPip, script, Encoding.UTF8, ct).ConfigureAwait(false);
-            var result = Fs.RunAndCapture(pythonExe, $"\"{getPip}\" --no-warn-script-location", 120000);
-            progress.Report(new InstallProgress { Message = "pip 引导完成", Percent = 98 });
-            PanelLog.Info("pip bootstrap result: " + (result.Length > 300 ? result[..300] : result));
+            else
+            {
+                // 兜底：官方 embeddable 包不含 pip，联网下载 get-pip.py 引导（超时放宽并重试）
+                await BootstrapEmbeddablePipAsync(dir, pythonExe, progress, ct).ConfigureAwait(false);
+            }
+
+            var check = Fs.RunAndCapture(pythonExe, "-m pip --version", 20000);
+            var pipOk = check.Contains("pip ", StringComparison.OrdinalIgnoreCase) &&
+                        !check.Contains("No module named", StringComparison.OrdinalIgnoreCase);
+            progress.Report(new InstallProgress
+            {
+                Message = pipOk ? "pip 与 venv 已就绪" : "pip 未能就绪（python 本体仍可使用）",
+                Percent = 98
+            });
+            PanelLog.Info(pipOk
+                ? $"Python toolchain ready: {check.Split('\n')[0].Trim()}"
+                : "Python pip not ready after install; python itself still works");
         }
-        catch (Exception ex) { PanelLog.Warn($"pip bootstrap failed (Python still works): {ex.Message}"); }
+        catch (Exception ex) { PanelLog.Warn($"Python toolchain setup failed (Python still works): {ex.Message}"); }
+    }
+
+    /// <summary>官方 NuGet 包把 pip 的 wheel 放在 Lib\ensurepip\_bundled，离线生成 pip.exe 用。</summary>
+    private static string? FindBundledPipWheel(string dir)
+    {
+        try
+        {
+            var bundled = Path.Combine(dir, "Lib", "ensurepip", "_bundled");
+            if (!Directory.Exists(bundled)) return null;
+            return Directory.EnumerateFiles(bundled, "pip-*.whl").OrderByDescending(f => f).FirstOrDefault();
+        }
+        catch { return null; }
+    }
+
+    /// <summary>
+    /// embeddable 包的 python*._pth 默认把 import site 注释掉（<c>#import site</c>），
+    /// Python 因此找不到 Lib\site-packages。早期用 Contains("import site") 判断会把注释行
+    /// 当成已启用而漏掉，这里按整行匹配：已注释就取消注释，完全没有就追加。
+    /// </summary>
+    private static void EnsurePthImportsSite(string dir)
+    {
+        foreach (var pth in Directory.EnumerateFiles(dir, "python*._pth"))
+        {
+            var text = File.ReadAllText(pth, Encoding.UTF8);
+            if (Regex.IsMatch(text, @"(?im)^\s*import\s+site\s*$")) continue;
+            var uncommented = Regex.Replace(text, @"(?mi)^\s*#\s*import\s+site\s*$", "import site");
+            if (string.Equals(uncommented, text, StringComparison.Ordinal))
+                File.WriteAllText(pth, text.TrimEnd() + Environment.NewLine + "import site" + Environment.NewLine,
+                    new UTF8Encoding(false));
+            else
+                File.WriteAllText(pth, uncommented, new UTF8Encoding(false));
+        }
+    }
+
+    private static async Task BootstrapEmbeddablePipAsync(string dir, string pythonExe,
+        IProgress<InstallProgress> progress, CancellationToken ct)
+    {
+        Exception? last = null;
+        for (var attempt = 1; attempt <= 2; attempt++)
+        {
+            try
+            {
+                using var http = RuntimeCatalog.CreateClient();
+                http.Timeout = TimeSpan.FromMinutes(8);
+                var getPip = Path.Combine(dir, "get-pip.py");
+                var script = await http.GetStringAsync("https://bootstrap.pypa.io/get-pip.py", ct).ConfigureAwait(false);
+                await File.WriteAllTextAsync(getPip, script, Encoding.UTF8, ct).ConfigureAwait(false);
+                var result = Fs.RunAndCapture(pythonExe, $"\"{getPip}\" --no-warn-script-location", 180000);
+                PanelLog.Info("pip bootstrap result: " + (result.Length > 300 ? result[..300] : result));
+                return;
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            {
+                last = ex;
+                PanelLog.Warn($"pip bootstrap attempt {attempt}/2 failed: {ex.Message}");
+                if (attempt < 2) await Task.Delay(2000, ct).ConfigureAwait(false);
+            }
+        }
+        PanelLog.Warn($"pip bootstrap failed (Python still works): {last?.Message}");
+        progress.Report(new InstallProgress { Message = "pip 未能就绪（python 本体仍可使用）", Percent = 98 });
+    }
+
+    /// <summary>
+    /// 本机有没有可用的 MSVC 链接器（Visual Studio C++ 工具集 + Windows SDK 导入库）。
+    /// Rust 的 MSVC 目标必须靠 link.exe 才能产出 exe；没有的话安装时改用自带链接器的 GNU 目标。
+    /// </summary>
+    private static bool HasMsvcLinker()
+    {
+        try
+        {
+            var kits = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
+                "Windows Kits", "10", "Lib");
+            var hasSdkLibs = Directory.Exists(kits) && Directory.EnumerateDirectories(kits)
+                .Any(d => File.Exists(Path.Combine(d, "um", "x64", "kernel32.lib")));
+            if (!hasSdkLibs) return false;
+
+            var vswhere = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
+                "Microsoft Visual Studio", "Installer", "vswhere.exe");
+            if (!File.Exists(vswhere)) return false;
+            var output = Fs.RunAndCapture(vswhere,
+                "-latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath",
+                8000);
+            foreach (var raw in output.Split('\n'))
+            {
+                var root = raw.Trim();
+                if (root.Length == 0 || !Directory.Exists(root)) continue;
+                var msvc = Path.Combine(root, "VC", "Tools", "MSVC");
+                if (Directory.Exists(msvc) && Directory.EnumerateDirectories(msvc)
+                        .Any(v => File.Exists(Path.Combine(v, "bin", "Hostx64", "x64", "link.exe"))))
+                    return true;
+            }
+        }
+        catch { /* 探测失败按没有处理，改用自带链接器的 GNU 目标 */ }
+        return false;
     }
 
     /// <summary>
@@ -973,6 +1147,8 @@ public sealed partial class RuntimeManager
     /// 这里把 RUSTUP_HOME / CARGO_HOME 指到该版本的面板目录，静默安装指定工具链，
     /// 再定位到工具链里真实的 rustc.exe（不依赖 rustup 代理，PATH 指向它所在 bin 即可）。
     /// 多版本各自独立目录，卸载时整棵删除。
+    /// 以前固定装 minimal + MSVC：没有 VS 的机器 cargo build 找不到 link.exe，也没有 clippy / rustfmt。
+    /// 现在按机器条件选目标：有 MSVC 工具集用 MSVC，否则用自带链接器的 GNU 目标；并补装 clippy / rustfmt。
     /// </summary>
     private static async Task<string> InstallRustToolchainAsync(string installer, string version,
         string targetDir, CancellationToken ct)
@@ -986,6 +1162,9 @@ public sealed partial class RuntimeManager
         // os error 183（文件已存在）。安装前清掉这些链接，让 rustup 重建。
         CleanRustupBinLinks(cargoHome);
 
+        var host = HasMsvcLinker() ? "x86_64-pc-windows-msvc" : "x86_64-pc-windows-gnu";
+        PanelLog.Info($"Rust {version}: using host {host}");
+
         var psi = new ProcessStartInfo(installer)
         {
             UseShellExecute = false,
@@ -995,7 +1174,9 @@ public sealed partial class RuntimeManager
             WorkingDirectory = targetDir
         };
         foreach (var arg in new[] { "-y", "--no-modify-path", "--profile", "minimal",
-                                    "--default-toolchain", version.TrimStart('v', 'V') })
+                                    "--default-host", host,
+                                    "--default-toolchain", version.TrimStart('v', 'V'),
+                                    "--component", "rustfmt,clippy" })
             psi.ArgumentList.Add(arg);
         psi.Environment["RUSTUP_HOME"] = rustupHome;
         psi.Environment["CARGO_HOME"] = cargoHome;

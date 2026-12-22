@@ -67,20 +67,24 @@ public static partial class RuntimeCatalog
                 DefaultVersion = "8.5.12-1", VersionChannel = "仅稳定版", UrlTemplate = "",
                 Executable = "php-cgi.exe", VersionArguments = "-v",
                 Homepage = "https://windows.php.net/download/",
-                Note = "版本列表来自 PHP 官方 releases.json，自动选择 NTS x64 构建。",
+                Note = "版本列表来自 PHP 官方 releases.json，自动选择 NTS x64 构建。"
+                       + "安装后自动生成 php.ini 并启用 curl / openssl / mbstring / zip 等常用扩展，命令行 php 与 Composer 装好即可直接用。",
                 ProbeDirectories = [@"C:\php", @"C:\Program Files\php", @"C:\phpstudy_pro\Extensions\php"],
                 FallbackVersions = ["8.5.12-1", "8.4.27-1", "8.3.36-1", "8.2.35-1"]
             },
             new()
             {
-                Kind = RuntimeKind.Python, Category = RuntimeCategory.Language, Name = "Python", Description = "官方 Windows embeddable 包（自动引导 pip）",
-                DefaultVersion = "3.13.18", VersionChannel = "仅稳定版",
-                UrlTemplate = "https://www.python.org/ftp/python/{version}/python-{version}-embed-amd64.zip",
+                Kind = RuntimeKind.Python, Category = RuntimeCategory.Language, Name = "Python", Description = "官方完整版（含 pip、venv 与完整标准库）",
+                DefaultVersion = "3.15.3", VersionChannel = "仅稳定版",
+                // 官方 NuGet 包（Python Software Foundation 发布）：完整标准库 + pip + ensurepip + venv，
+                // 解压即用、无需联网引导 pip；embedable 包缺少 pip / venv / ensurepip，不适合做开发环境。
+                UrlTemplate = "https://api.nuget.org/v3-flatcontainer/python/{version}/python.{version}.nupkg",
                 Executable = "python.exe", VersionArguments = "--version",
                 Homepage = "https://www.python.org/downloads/windows/",
-                Note = "embeddable 版本不含 pip，安装时会自动下载 get-pip.py 引导。",
+                Note = "使用官方 NuGet 包，含完整标准库、pip 与 venv，解压即用、无需联网引导；"
+                       + "PATH 指向版本目录与 Scripts，新开命令行窗口即可直接用 python / pip，python -m venv 也能离线创建虚拟环境。",
                 ProbeDirectories = [@"%LOCALAPPDATA%\Programs\Python", @"C:\Python312", @"C:\Python311"],
-                FallbackVersions = ["3.16.0", "3.15.2", "3.14.10", "3.13.18"]
+                FallbackVersions = ["3.15.3", "3.14.11", "3.13.17", "3.12.10", "3.11.9", "3.10.11"]
             },
             new()
             {
@@ -100,7 +104,8 @@ public static partial class RuntimeCatalog
                 UrlTemplate = "https://go.dev/dl/go{version}.windows-amd64.zip",
                 Executable = @"bin\go.exe", VersionArguments = "version",
                 Homepage = "https://go.dev/dl/",
-                Note = "版本列表实时读取 go.dev/dl/?mode=json。",
+                Note = "版本列表实时读取 go.dev/dl/?mode=json；装好即可直接 go build / go run / go test，"
+                       + "GOOS / GOARCH 与 GOPATH 保持官方默认，go install 装好的工具目录也会写进 PATH。",
                 ProbeDirectories = [@"C:\Program Files\Go", @"C:\Go", @"%USERPROFILE%\sdk"],
                 FallbackVersions = ["1.27.3", "1.26.10"]
             },
@@ -194,13 +199,15 @@ public static partial class RuntimeCatalog
             new()
             {
                 Kind = RuntimeKind.Rust, Category = RuntimeCategory.Language,
-                Name = "Rust", Description = "官方 rustup 工具链（rustc + cargo，MSVC x64）",
+                Name = "Rust", Description = "官方 rustup 工具链（rustc + cargo + clippy + rustfmt）",
                 DefaultVersion = "1.99.1", VersionChannel = "仅稳定版",
                 UrlTemplate = "https://static.rust-lang.org/rustup/dist/x86_64-pc-windows-msvc/rustup-init.exe",
                 Executable = "rustc.exe", VersionArguments = "--version",
                 Homepage = "https://www.rust-lang.org/tools/install",
                 Note = "官方不再提供单个 zip 包，面板改用 rustup 静默安装指定版本，"
                        + "并把 RUSTUP_HOME / CARGO_HOME 指向该版本的面板目录，多版本互不干扰；"
+                       + "同时装上 clippy / rustfmt，装好即可直接 cargo build / cargo run / cargo test；"
+                       + "检测到 Visual Studio C++ 工具集时使用 MSVC 目标，否则自动改用自带链接器的 GNU 目标，没装 VS 也能编译；"
                        + "PATH 指向工具链真实的 bin 目录，rustc / cargo 都能直接使用，卸载时整个目录一起删除。",
                 ProbeDirectories = [@"%USERPROFILE%\.cargo\bin", @"C:\Program Files\Rust", @"C:\Rust"],
                 FallbackVersions = ["1.99.1", "1.98.1", "1.97.1", "1.96.1"]
@@ -233,7 +240,8 @@ public static partial class RuntimeCatalog
                 Executable = "composer.bat", VersionArguments = "--version",
                 Homepage = "https://getcomposer.org/",
                 Note = "安装前面板必须已装 PHP；安装后自动生成 composer.bat 调用当前默认 PHP。"
-                       + "新开命令行窗口即可直接使用 composer 命令，不用手动设置。",
+                       + "新开命令行窗口即可直接使用 composer 命令，不用手动设置；"
+                       + "composer global require 装的工具目录也会写进 PATH。",
                 ProbeDirectories = [@"%APPDATA%\Composer", @"C:\ProgramData\ComposerSetup\bin"],
                 FallbackVersions = ["2.11.2", "2.10.1", "2.9.3"]
             },
@@ -312,7 +320,9 @@ public static partial class RuntimeCatalog
                 Executable = "dotnet.exe", VersionArguments = "--version",
                 Homepage = "https://dotnet.microsoft.com/download",
                 Note = "官方 SDK 免安装 zip，解压即用、多版本共存；PATH 指向版本目录，"
-                       + "新开命令行窗口即可直接用 dotnet 命令。",
+                       + "新开命令行窗口即可直接用 dotnet 命令；"
+                       + "内置控制台 / ASP.NET Core / Windows 桌面运行时与引用包，web、控制台、WinForms / WPF 项目都能直接 dotnet build / run；"
+                       + "dotnet tool install -g 装好的工具目录也会写进 PATH。",
                 ProbeDirectories = [@"C:\Program Files\dotnet", @"%LOCALAPPDATA%\Programs\dotnet"],
                 FallbackVersions = ["10.0.100", "9.0.305", "8.0.415"]
             },
@@ -325,7 +335,8 @@ public static partial class RuntimeCatalog
                 Executable = @"bin\ruby.exe", VersionArguments = "--version",
                 Homepage = "https://rubyinstaller.org/downloads/",
                 Note = "采用 RubyInstaller 官方 x64 7z 便携包（无需安装器、不写注册表），"
-                       + "用系统自带 bsdtar 解压；PATH 指向版本目录，新开命令行窗口即可用 ruby / gem。",
+                       + "用系统自带 bsdtar 解压；PATH 指向版本目录，新开命令行窗口即可用 ruby / gem / bundle；"
+                       + "纯 Ruby 与纯 gem 可以直接运行，包含 C 扩展的 gem 需要另装 MSYS2 开发工具包（在命令行运行 ridk install 按提示安装）。",
                 ProbeDirectories = [@"C:\Ruby40-x64", @"C:\Ruby33-x64", @"%LOCALAPPDATA%\Programs\Ruby"],
                 FallbackVersions = ["4.0.10", "3.4.5", "3.3.8"]
             }
@@ -1017,31 +1028,22 @@ public static partial class RuntimeCatalog
         return LatestPerMinor(candidates, 8);
     }
 
+    /// <summary>
+    /// Python 用官方 NuGet 包（Python Software Foundation 发布）：含完整标准库、pip、ensurepip 与 venv，
+    /// 解压即用、离线可创建虚拟环境。nuget.org 的版本索引本身只列出已发布的包，
+    /// 过滤掉带 -b / -rc 等预发布后缀的版本即可，不会再出现「目录存在但包不存在」的 404。
+    /// </summary>
     private static async Task<List<string>> FetchPythonStableAsync(HttpClient http, CancellationToken ct)
     {
-        var html = await http.GetStringAsync("https://www.python.org/ftp/python/", ct).ConfigureAwait(false);
-        var candidates = PythonVersionRegex().Matches(html)
-            .Select(m => m.Groups[1].Value)
-            .Where(v => IsStable(v) && int.TryParse(v.Split('.')[0], out var major) && major >= 3)
-            // python.org 会提前放出 alpha 版本的目录（如 3.16.0 里只有 Python-3.16.0a1.tar.xz），
-            // 目录名本身不含 alpha 字样，IsStable 拦不住。必须验证 embeddable zip 真的存在，
-            // 否则用户点下载会 404。只检查每个 minor 的最新版本，避免大量 HEAD 请求。
-            .Where(v => HasPythonEmbedZip(http, v, ct).GetAwaiter().GetResult())
+        var json = await http.GetStringAsync(
+            "https://api.nuget.org/v3-flatcontainer/python/index.json", ct).ConfigureAwait(false);
+        using var doc = JsonDocument.Parse(json);
+        var candidates = doc.RootElement.GetProperty("versions").EnumerateArray()
+            .Select(x => x.GetString() ?? "")
+            .Where(v => System.Text.RegularExpressions.Regex.IsMatch(v, @"^\d+\.\d+\.\d+$"))
+            .Where(v => int.TryParse(v.Split('.')[0], out var major) && major >= 3)
             .ToList();
         return LatestPerMinor(candidates, 6);
-    }
-
-    /// <summary>确认该版本目录里真有 Windows embeddable zip（面板安装依赖它）。</summary>
-    private static async Task<bool> HasPythonEmbedZip(HttpClient http, string version, CancellationToken ct)
-    {
-        var url = $"https://www.python.org/ftp/python/{version}/python-{version}-embed-amd64.zip";
-        try
-        {
-            using var response = await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct)
-                .ConfigureAwait(false);
-            return (int)response.StatusCode >= 200 && (int)response.StatusCode < 300;
-        }
-        catch { return false; }
     }
 
     private static async Task<List<string>> FetchNginxStableAsync(HttpClient http, CancellationToken ct)
@@ -1184,9 +1186,6 @@ public static partial class RuntimeCatalog
         }
         return result;
     }
-
-    [GeneratedRegex(@"href=""(\d+\.\d+\.\d+)/""", RegexOptions.IgnoreCase)]
-    private static partial Regex PythonVersionRegex();
 
     [GeneratedRegex(@"nginx-(\d+\.\d+\.\d+)\.zip", RegexOptions.IgnoreCase)]
     private static partial Regex NginxVersionRegex();
