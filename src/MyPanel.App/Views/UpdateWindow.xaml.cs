@@ -1,7 +1,9 @@
+using System.ComponentModel;
 using System.IO;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
+using MyPanel.App.ViewModels;
 using MyPanel.Core.Engine;
 using MyPanel.Core.Infrastructure;
 using MyPanel.Localization;
@@ -17,23 +19,36 @@ public partial class UpdateWindow : Window
     private enum Stage { Checking, UpToDate, Available, Downloading, Ready, Installing, Failed }
 
     private readonly PanelEngine _engine;
+    private readonly MainViewModel? _host;
+    private bool _followingHost;
+    private bool _hostCancelRequested;
     // 用户点过「取消」后重新下载必须换一个新的 token，否则重试会立刻被已取消的 token 打断
     private CancellationTokenSource _cts = new();
     private Stage _stage = Stage.Checking;
     private UpdateCheck? _check;
     private string? _installer;
 
-    public UpdateWindow(PanelEngine engine)
+    /// <param name="engine">面板引擎。</param>
+    /// <param name="host">
+    /// 主窗口视图模型：后台自动更新正在下载或已下载完成时传入，窗口会接力显示同一份下载进度，
+    /// 不会取消或重启后台下载；为 null 时走独立的检查 / 下载流程。
+    /// </param>
+    public UpdateWindow(PanelEngine engine, MainViewModel? host = null)
     {
         InitializeComponent();
         WindowCorners.Apply(this);
         _engine = engine;
+        _host = host;
         // 文字切换时做轻微上浮淡入，状态切换更顺滑
         StatusText.RenderTransform = new TranslateTransform();
         DetailText.RenderTransform = new TranslateTransform();
         CurrentVersionText.Text = L.T($"当前版本 {UpdateService.CurrentVersion.ToString(3)}");
-        Loaded += async (_, _) => await CheckAsync();
-        Closed += (_, _) => CancelWork();
+        Loaded += async (_, _) => await StartAsync();
+        Closed += (_, _) =>
+        {
+            if (_host is not null) _host.PropertyChanged -= OnHostUpdateChanged;
+            CancelWork();
+        };
     }
 
     private static void AnimateIn(FrameworkElement element)
@@ -60,6 +75,95 @@ public partial class UpdateWindow : Window
             _cts = new CancellationTokenSource();
         }
         return _cts;
+    }
+
+    // ---------------- 接力后台自动更新（点击更新提示时不打断下载） ----------------
+
+    private async Task StartAsync()
+    {
+        if (_host is not null && (_host.IsUpdateReady || _host.IsAutoUpdateRunning))
+        {
+            await FollowAutoUpdateAsync();
+            return;
+        }
+        await CheckAsync();
+    }
+
+    /// <summary>
+    /// 显示后台自动更新的同一份进度：不取消也不重启下载，下载完成后直接进入「更新已就绪」。
+    /// </summary>
+    private async Task FollowAutoUpdateAsync()
+    {
+        var host = _host!;
+        if (host.IsUpdateReady)
+        {
+            _installer = host.AppUpdateInstallerPath;
+            ShowReady();
+            return;
+        }
+
+        _followingHost = true;
+        _hostCancelRequested = false;
+        SetStage(Stage.Downloading, L.T("正在下载更新…"), "", indeterminate: true,
+            primary: null, secondary: L.T("取消"));
+        NotesBox.Visibility = Visibility.Collapsed;
+        host.PropertyChanged += OnHostUpdateChanged;
+        SyncHostProgress();
+        try { await host.AutoUpdateTask; }
+        catch { /* 后台任务自己记日志 */ }
+        finally
+        {
+            host.PropertyChanged -= OnHostUpdateChanged;
+            _followingHost = false;
+        }
+        if (!IsVisible) return;
+
+        if (host.IsUpdateReady)
+        {
+            _installer = host.AppUpdateInstallerPath;
+            ShowReady();
+            return;
+        }
+        if (_hostCancelRequested)
+        {
+            _hostCancelRequested = false;
+            await CheckAsync();
+            if (IsVisible && _stage == Stage.Available) BackToAvailable(L.T("已取消下载。"));
+            return;
+        }
+        // 后台下载失败或没有可用更新：退回常规检查流程，让用户在这里重试
+        await CheckAsync();
+    }
+
+    private void OnHostUpdateChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (!_followingHost || _stage != Stage.Downloading) return;
+        SyncHostProgress();
+    }
+
+    private void SyncHostProgress()
+    {
+        if (_host is null) return;
+        var percent = _host.AppUpdatePercent;
+        if (percent >= 0)
+        {
+            Bar.IsIndeterminate = false;
+            Bar.Value = Math.Clamp(percent, 0, 100);
+        }
+        else
+        {
+            Bar.IsIndeterminate = true;
+        }
+        var text = _host.AppUpdateText;
+        ProgressText.Text = text.Length > 0 ? text : L.T("正在连接下载服务器…");
+    }
+
+    private void ShowReady()
+    {
+        ProgressBox.Visibility = Visibility.Collapsed;
+        SetStage(Stage.Ready, L.T("更新已就绪"),
+            L.T("安装包已下载并通过校验。点击「立即重启并安装」后将自动停止站点与服务，并显示更新安装动画。"),
+            primary: L.T("立即重启并安装"), secondary: L.T("稍后"));
     }
 
     // ---------------- 检查 ----------------
@@ -234,6 +338,13 @@ public partial class UpdateWindow : Window
     {
         if (_stage == Stage.Downloading)
         {
+            // 正在接力后台下载时，明确点「取消」才取消后台下载；只是点击顶部提示/关闭窗口不会打断
+            if (_followingHost && _host is not null)
+            {
+                _hostCancelRequested = true;
+                _ = _host.CancelAutoUpdateAsync();
+                return;
+            }
             CancelWork();
             return;
         }

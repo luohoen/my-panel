@@ -27,6 +27,8 @@
     <SolidColorBrush x:Key="AccentStrongHoverBrush" Color="#115EA3" />
     <SolidColorBrush x:Key="AccentSoftBrush" Color="#E8F1FB" />
     <SolidColorBrush x:Key="GreenBrush" Color="#17803C" />
+    <SolidColorBrush x:Key="GreenHoverBrush" Color="#126B31" />
+    <SolidColorBrush x:Key="GreenPressedBrush" Color="#0E5728" />
     <SolidColorBrush x:Key="GreenSoftBrush" Color="#E7F6EC" />
     <SolidColorBrush x:Key="RedBrush" Color="#C62F23" />
     <SolidColorBrush x:Key="RedSoftBrush" Color="#FDECEA" />

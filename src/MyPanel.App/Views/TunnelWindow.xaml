@@ -65,7 +65,7 @@
                         <StackPanel Margin="0,12,0,0"
                                     Visibility="{Binding ShowProgress, Converter={StaticResource BoolVisible}}">
                             <ProgressBar Style="{StaticResource ProgressBarModern}" Height="6"
-                                         Minimum="0" Maximum="100" Value="{Binding Progress}" />
+                                         Minimum="0" Maximum="100" Value="{Binding Progress, Mode=OneWay}" />
                             <TextBlock Text="{Binding ProgressText}" Style="{StaticResource Muted}"
                                        FontSize="12" Margin="0,6,0,0" />
                         </StackPanel>

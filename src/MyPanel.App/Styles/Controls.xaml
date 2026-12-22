@@ -501,9 +501,9 @@
         </Setter>
     </Style>
 
-    <!-- 顶部菜单栏「帮助」后面的自动更新提示：蓝底白字胶囊，点击即可更新安装 -->
+    <!-- 顶部菜单栏「帮助」后面的自动更新提示：绿底白字胶囊，点击即可更新安装 -->
     <Style x:Key="UpdateBadgeButton" TargetType="Button" BasedOn="{StaticResource BtnBase}">
-        <Setter Property="Background" Value="{StaticResource AccentBrush}" />
+        <Setter Property="Background" Value="{StaticResource GreenBrush}" />
         <Setter Property="Foreground" Value="White" />
         <Setter Property="BorderThickness" Value="0" />
         <Setter Property="Height" Value="26" />
@@ -525,10 +525,10 @@
                     </Border>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True">
-                            <Setter TargetName="bd" Property="Background" Value="{StaticResource AccentHoverBrush}" />
+                            <Setter TargetName="bd" Property="Background" Value="{StaticResource GreenHoverBrush}" />
                         </Trigger>
                         <Trigger Property="IsPressed" Value="True">
-                            <Setter TargetName="bd" Property="Background" Value="{StaticResource AccentPressedBrush}" />
+                            <Setter TargetName="bd" Property="Background" Value="{StaticResource GreenPressedBrush}" />
                         </Trigger>
                         <Trigger Property="IsEnabled" Value="False">
                             <Setter TargetName="bd" Property="Opacity" Value="0.38" />

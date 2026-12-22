@@ -36,7 +36,7 @@ In Runtimes you can download new versions on demand, switch the default version,
 - **PHP extensions**: view extension status online and install the ones you need; opening this from a PHP version's app details selects that version automatically, so nothing is installed into the wrong folder.
 - **Configuration and logs**: open configuration files in Notepad to edit them, and read runtime logs in one place.
 - **Background operation**: closing the window quietly moves MyPanel to the system tray; sites and services keep running, and double-clicking the tray icon brings the window back.
-- **Automatic updates**: MyPanel checks for updates and downloads new versions in the background on startup; when an update is available, a prompt appears after Help in the top menu bar and one click installs it. You can also use Help → Check for updates, and the panel reopens automatically when installation finishes.
+- **Automatic updates**: MyPanel checks for updates and downloads new versions in the background on startup; when an update is available, a green prompt appears after Help in the top menu bar and one click installs it. Opening the prompt while the download is still running only shows the same progress and never interrupts the download. You can also use Help → Check for updates, and the panel reopens automatically when installation finishes.
 - **AI agent integration**: MyPanel registers itself as an execution service for WorkBuddy, Cursor, GitHub Copilot, Claude Code, opencode, Codex and other AI coding tools, so they can manage your local sites and runtimes directly (see the section below).
 
 ## External access (tunneling)

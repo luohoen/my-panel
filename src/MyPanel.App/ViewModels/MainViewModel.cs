@@ -133,7 +133,20 @@ public sealed class MainViewModel : ObservableObject
         return percent >= 0 ? text.Replace("{percent}", percent.ToString()) : text;
     }
 
-    private bool IsUpdateReady => _appUpdateInstaller is not null && File.Exists(_appUpdateInstaller);
+    /// <summary>安装包已下载并校验完成：此时顶部提示与更新窗口都可以直接进入安装。</summary>
+    public bool IsUpdateReady => _appUpdateInstaller is not null && File.Exists(_appUpdateInstaller);
+
+    /// <summary>后台自动更新仍在进行（检查清单或下载安装包），更新窗口可接力显示同一份进度。</summary>
+    public bool IsAutoUpdateRunning => _autoUpdateTask is { IsCompleted: false };
+
+    /// <summary>后台自动更新任务；完成后若 <see cref="IsUpdateReady"/> 为真则可直接安装。</summary>
+    public Task AutoUpdateTask => _autoUpdateTask ?? Task.CompletedTask;
+
+    /// <summary>后台下载进度（0-100，-1 表示未知）；已就绪时固定为 100。</summary>
+    public int AppUpdatePercent => IsUpdateReady ? 100 : (_appUpdateDownloading ? _appUpdatePercent : -1);
+
+    /// <summary>已下载校验完成的安装包路径；尚未就绪时为空串。</summary>
+    public string AppUpdateInstallerPath => IsUpdateReady ? _appUpdateInstaller! : "";
 
     public MainViewModel(PanelEngine engine)
     {
@@ -214,7 +227,7 @@ public sealed class MainViewModel : ObservableObject
             _latestAppVersion = check.Latest.ToString(3);
             _appUpdatePercent = -1;
             HasAppUpdate = true;
-            OnPropertyChanged(nameof(AppUpdateText));
+            NotifyAutoUpdate();
 
             // 上次已经下载并校验过同一版本时直接复用，避免每次启动都重新下载安装包
             var cached = await Engine.Updates.FindCachedInstallerAsync(check.Manifest).ConfigureAwait(true);
@@ -222,20 +235,20 @@ public sealed class MainViewModel : ObservableObject
             {
                 _appUpdateInstaller = cached;
                 _appUpdatePercent = 100;
-                OnPropertyChanged(nameof(AppUpdateText));
+                NotifyAutoUpdate();
                 return;
             }
 
             _updateCts = new CancellationTokenSource();
             _appUpdateDownloading = true;
-            OnPropertyChanged(nameof(AppUpdateText));
+            NotifyAutoUpdate();
             try
             {
                 var progress = new Progress<InstallProgress>(p =>
                 {
                     if (!_appUpdateDownloading) return;
                     _appUpdatePercent = p.Percent >= 0 ? (int)Math.Round(ClampPercent(p.Percent)) : -1;
-                    OnPropertyChanged(nameof(AppUpdateText));
+                    NotifyAutoUpdate();
                 });
                 _appUpdateInstaller = await Engine.Updates
                     .DownloadAsync(check.Manifest, progress, _updateCts.Token).ConfigureAwait(true);
@@ -244,21 +257,26 @@ public sealed class MainViewModel : ObservableObject
             finally
             {
                 _appUpdateDownloading = false;
-                OnPropertyChanged(nameof(AppUpdateText));
+                NotifyAutoUpdate();
             }
         }
-        catch (OperationCanceledException) { /* 手动更新窗口接管时会取消后台下载 */ }
+        catch (OperationCanceledException) { /* 用户在更新窗口点取消时取消后台下载 */ }
         catch (Exception ex) { PanelLog.Warn("Auto update failed: " + L.En(ex.Message)); }
+    }
+
+    /// <summary>后台自动更新的文案与进度同时通知界面。</summary>
+    private void NotifyAutoUpdate()
+    {
+        OnPropertyChanged(nameof(AppUpdateText));
+        OnPropertyChanged(nameof(AppUpdatePercent));
     }
 
     private static double ClampPercent(double value) => Math.Clamp(value, 0, 100);
 
     /// <summary>
-    /// 点击顶部更新提示：安装包已下载校验完成则返回本地路径供直接安装；
-    /// 仍在下载时先取消后台下载并等待其结束，返回 null 交给更新窗口接管，
-    /// 避免同一下载文件被两个流程同时写入。
+    /// 取消后台自动下载并等它结束（只在用户于更新窗口明确点「取消」时调用）。
+    /// 正常点击顶部更新提示不会走这里，避免把正在下载的安装包打断。
     /// </summary>
-    /// <summary>取消后台自动下载并等它结束，避免和手动更新窗口同时写同一个安装包。</summary>
     public async Task CancelAutoUpdateAsync()
     {
         try { _updateCts?.Cancel(); } catch { /* 已释放 */ }
@@ -268,12 +286,12 @@ public sealed class MainViewModel : ObservableObject
         }
     }
 
-    public async Task<string?> PrepareAppUpdateAsync()
-    {
-        if (IsUpdateReady) return _appUpdateInstaller;
-        await CancelAutoUpdateAsync().ConfigureAwait(true);
-        return IsUpdateReady ? _appUpdateInstaller : null;
-    }
+    /// <summary>
+    /// 点击顶部更新提示前的准备：安装包已下载校验完成则返回本地路径供直接安装；
+    /// 仍在后台下载时返回 null（不取消下载），交给更新窗口接力显示同一份下载进度。
+    /// </summary>
+    public Task<string?> PrepareAppUpdateAsync() =>
+        Task.FromResult(IsUpdateReady ? _appUpdateInstaller : null);
 
     private void Navigate(string page)
     {

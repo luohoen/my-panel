@@ -364,16 +364,16 @@ public partial class MainWindow : Window
         new Views.DonateWindow { Owner = this }.ShowDialog();
     }
 
-    private async void MenuCheckUpdate_Click(object sender, RoutedEventArgs e)
+    private void MenuCheckUpdate_Click(object sender, RoutedEventArgs e)
     {
         CloseMenus();
-        if (Vm is not null) await Vm.CancelAutoUpdateAsync();
-        new UpdateWindow(_engine) { Owner = this }.ShowDialog();
+        // 后台自动更新还在下载时，更新窗口直接接力显示同一份进度，不取消后台下载
+        new UpdateWindow(_engine, Vm) { Owner = this }.ShowDialog();
     }
 
     /// <summary>
     /// 点击顶部「帮助」后面的更新提示：后台自动下载完成后直接停止站点与服务、启动安装程序；
-    /// 还没下完时取消后台下载并打开更新窗口接管进度与重试。
+    /// 还在下载时打开更新窗口接力显示同一份下载进度（不打断下载），下载完成后即可安装。
     /// </summary>
     private bool _updateClickBusy;
 
@@ -387,7 +387,7 @@ public partial class MainWindow : Window
             var installer = await Vm.PrepareAppUpdateAsync();
             if (installer is null)
             {
-                new UpdateWindow(_engine) { Owner = this }.ShowDialog();
+                new UpdateWindow(_engine, Vm) { Owner = this }.ShowDialog();
                 return;
             }
             try
