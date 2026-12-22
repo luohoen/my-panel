@@ -87,7 +87,7 @@
             <TextBlock Text="{loc:Loc '目录结构'}" Style="{StaticResource StatLabel}" Margin="4,10,0,10" />
             <Border Style="{StaticResource Card}">
                 <StackPanel>
-                    <TextBlock Text="{loc:Loc '参照 phpstudy 的布局：程序、下载的软件、网站、数据库数据和日志各自独立，升级或删库都不会互相影响。'}"
+                    <TextBlock Text="{loc:Loc '程序、下载的软件、网站、数据库数据和日志各自独立，升级或删库都不会互相影响。'}"
                                Style="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,0,0,18" />
 
                     <Grid>

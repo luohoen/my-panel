@@ -129,6 +129,9 @@ public sealed class RuntimeKindBrushConverter : IValueConverter
             RuntimeKind.DotNet => Soft ? UiPalette.PurpleSoft : UiPalette.Purple,
             RuntimeKind.Ruby => Soft ? UiPalette.RedSoft : UiPalette.Red,
             RuntimeKind.MongoDB => Soft ? UiPalette.GreenSoft : UiPalette.Green,
+            RuntimeKind.MariaDB => Soft ? UiPalette.CyanSoft : UiPalette.Cyan,
+            RuntimeKind.SqlServer => Soft ? UiPalette.AccentSoft : UiPalette.Accent,
+            RuntimeKind.Oracle => Soft ? UiPalette.OrangeSoft : UiPalette.Orange,
             _ => Soft ? UiPalette.GraySoft : UiPalette.Gray
         } : Soft ? UiPalette.GraySoft : UiPalette.Gray;
 

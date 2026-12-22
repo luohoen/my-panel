@@ -1,3 +1,4 @@
+using System.IO;
 using System.Windows.Threading;
 using MyPanel.Core.Engine;
 using MyPanel.Core.Infrastructure;
@@ -97,6 +98,43 @@ public sealed class MainViewModel : ObservableObject
     public AsyncCommand ToggleRunCommand { get; }
     public RelayCommand RefreshCommand { get; }
 
+    // ---------- 自动检查更新（启动后静默检查并下载，完成后在顶部「帮助」后面提示） ----------
+
+    private bool _hasAppUpdate;
+    private string _latestAppVersion = "";
+    private int _appUpdatePercent = -1;
+    private bool _appUpdateDownloading;
+    private string? _appUpdateInstaller;
+    private CancellationTokenSource? _updateCts;
+    private Task? _autoUpdateTask;
+
+    /// <summary>发现新版本时显示顶部更新提示；没有更新或还在检查时保持隐藏。</summary>
+    public bool HasAppUpdate { get => _hasAppUpdate; private set => Set(ref _hasAppUpdate, value); }
+
+    /// <summary>顶部更新提示文案：下载中显示进度，下载并校验完成后提示点击更新。</summary>
+    public string AppUpdateText
+    {
+        get
+        {
+            if (string.IsNullOrEmpty(_latestAppVersion)) return "";
+            if (IsUpdateReady) return FormatUpdate("新版本 {version} 已就绪，点击更新");
+            if (_appUpdateDownloading)
+                return _appUpdatePercent >= 0
+                    ? FormatUpdate("发现新版本 {version}，正在下载 {percent}%", _appUpdatePercent)
+                    : FormatUpdate("发现新版本 {version}，正在下载…");
+            // 下载失败 / 已取消时也给出可点击的提示，点开由更新窗口重新下载
+            return FormatUpdate("发现新版本 {version}，点击更新");
+        }
+    }
+
+    private string FormatUpdate(string template, int percent = -1)
+    {
+        var text = L.T(template).Replace("{version}", _latestAppVersion);
+        return percent >= 0 ? text.Replace("{percent}", percent.ToString()) : text;
+    }
+
+    private bool IsUpdateReady => _appUpdateInstaller is not null && File.Exists(_appUpdateInstaller);
+
     public MainViewModel(PanelEngine engine)
     {
         Engine = engine;
@@ -149,14 +187,92 @@ public sealed class MainViewModel : ObservableObject
         Runtimes.RefreshLanguage();
         Logs.RefreshSources();
         Settings.RefreshLanguage();
+        OnPropertyChanged(nameof(AppUpdateText));
     }
 
     /// <summary>启动面板后自动一键启动并同步状态；失败只记日志，不打断界面。</summary>
     private async Task BootAsync()
     {
+        // 检查更新与自动启动并行进行，更新提示不用等所有服务启动完才出现
+        _autoUpdateTask = AutoUpdateAsync();
         try { await Engine.AutoStartAsync().ConfigureAwait(true); }
         catch (Exception ex) { PanelLog.Warn("Auto-start failed: " + L.En(ex.Message)); }
         await RefreshAsync().ConfigureAwait(true);
+    }
+
+    /// <summary>
+    /// 自动检查更新：有新版本就显示顶部提示并静默下载、校验安装包；
+    /// 完成后提示变成「已就绪，点击更新」，任何失败都只记日志不影响使用。
+    /// </summary>
+    private async Task AutoUpdateAsync()
+    {
+        try
+        {
+            var check = await Engine.Updates.CheckAsync().ConfigureAwait(true);
+            if (!check.Available || check.Manifest is null || check.Latest is null) return;
+
+            _latestAppVersion = check.Latest.ToString(3);
+            _appUpdatePercent = -1;
+            HasAppUpdate = true;
+            OnPropertyChanged(nameof(AppUpdateText));
+
+            // 上次已经下载并校验过同一版本时直接复用，避免每次启动都重新下载安装包
+            var cached = await Engine.Updates.FindCachedInstallerAsync(check.Manifest).ConfigureAwait(true);
+            if (cached is not null)
+            {
+                _appUpdateInstaller = cached;
+                _appUpdatePercent = 100;
+                OnPropertyChanged(nameof(AppUpdateText));
+                return;
+            }
+
+            _updateCts = new CancellationTokenSource();
+            _appUpdateDownloading = true;
+            OnPropertyChanged(nameof(AppUpdateText));
+            try
+            {
+                var progress = new Progress<InstallProgress>(p =>
+                {
+                    if (!_appUpdateDownloading) return;
+                    _appUpdatePercent = p.Percent >= 0 ? (int)Math.Round(ClampPercent(p.Percent)) : -1;
+                    OnPropertyChanged(nameof(AppUpdateText));
+                });
+                _appUpdateInstaller = await Engine.Updates
+                    .DownloadAsync(check.Manifest, progress, _updateCts.Token).ConfigureAwait(true);
+                _appUpdatePercent = 100;
+            }
+            finally
+            {
+                _appUpdateDownloading = false;
+                OnPropertyChanged(nameof(AppUpdateText));
+            }
+        }
+        catch (OperationCanceledException) { /* 手动更新窗口接管时会取消后台下载 */ }
+        catch (Exception ex) { PanelLog.Warn("Auto update failed: " + L.En(ex.Message)); }
+    }
+
+    private static double ClampPercent(double value) => Math.Clamp(value, 0, 100);
+
+    /// <summary>
+    /// 点击顶部更新提示：安装包已下载校验完成则返回本地路径供直接安装；
+    /// 仍在下载时先取消后台下载并等待其结束，返回 null 交给更新窗口接管，
+    /// 避免同一下载文件被两个流程同时写入。
+    /// </summary>
+    /// <summary>取消后台自动下载并等它结束，避免和手动更新窗口同时写同一个安装包。</summary>
+    public async Task CancelAutoUpdateAsync()
+    {
+        try { _updateCts?.Cancel(); } catch { /* 已释放 */ }
+        if (_autoUpdateTask is not null)
+        {
+            try { await _autoUpdateTask.ConfigureAwait(true); } catch { /* 已在上方记日志 */ }
+        }
+    }
+
+    public async Task<string?> PrepareAppUpdateAsync()
+    {
+        if (IsUpdateReady) return _appUpdateInstaller;
+        await CancelAutoUpdateAsync().ConfigureAwait(true);
+        return IsUpdateReady ? _appUpdateInstaller : null;
     }
 
     private void Navigate(string page)

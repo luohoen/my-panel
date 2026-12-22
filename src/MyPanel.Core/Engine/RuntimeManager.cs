@@ -666,10 +666,15 @@ public sealed partial class RuntimeManager
             archivePath = Fs.EnsureRustupInitName(archivePath, _paths.TempDir);
 
         var viaRustup = kind == RuntimeKind.Rust && archive == ArchiveKind.Exe;
+        var viaSqlServer = kind == RuntimeKind.SqlServer && archive == ArchiveKind.Exe;
+        var viaOracle = kind == RuntimeKind.Oracle;
         progress.Report(new InstallProgress
         {
-            Message = viaRustup ? $"准备安装 Rust {version} 工具链…" : "解压中…",
-            Percent = 94
+            Message = viaRustup ? $"准备安装 Rust {version} 工具链…"
+                : viaSqlServer ? "正在准备 SQL Server 安装介质…"
+                : viaOracle ? "正在解压 Oracle 安装包…"
+                : "解压中…",
+            Percent = viaRustup || viaSqlServer || viaOracle ? -1 : 94
         });
         var tempExtract = Path.Combine(_paths.TempDir, $"{kind}-{PanelPaths.Sanitize(version)}-{Guid.NewGuid():N}");
         // 先完整解压到临时暂存目录、校验可执行文件存在，再整体替换目标目录：
@@ -684,6 +689,16 @@ public sealed partial class RuntimeManager
                 progress.Report(new InstallProgress
                     { Message = $"正在安装 Rust {version} 工具链（首次可能需要几分钟）…", Percent = -1 });
                 exe = await InstallRustToolchainAsync(archivePath, version, targetDir, ct)
+                    .ConfigureAwait(false);
+            }
+            else if (viaSqlServer)
+            {
+                exe = await InstallSqlServerAsync(version, archivePath, targetDir, tempExtract, progress, ct)
+                    .ConfigureAwait(false);
+            }
+            else if (viaOracle)
+            {
+                exe = await InstallOracleAsync(version, archivePath, targetDir, tempExtract, progress, ct)
                     .ConfigureAwait(false);
             }
             else if (archive == ArchiveKind.Phar)
@@ -725,6 +740,14 @@ public sealed partial class RuntimeManager
                 Fs.Flatten(extractSource, staging);
                 var exeName = Path.GetFileName(descriptor.Executable.Replace('/', '\\'));
                 var stagedExe = Path.Combine(staging, descriptor.Executable.Replace('/', Path.DirectorySeparatorChar));
+                if (!File.Exists(stagedExe) && kind == RuntimeKind.MariaDB)
+                {
+                    foreach (var alt in new[] { @"bin\mariadbd.exe", @"bin\mysqld.exe" })
+                    {
+                        var candidate = Path.Combine(staging, alt.Replace('/', Path.DirectorySeparatorChar));
+                        if (File.Exists(candidate)) { stagedExe = candidate; break; }
+                    }
+                }
                 if (!File.Exists(stagedExe))
                     stagedExe = Fs.FindExecutable(staging, exeName)
                                 ?? throw new FileNotFoundException($"压缩包中未找到 {exeName}", targetDir);
@@ -1140,6 +1163,189 @@ public sealed partial class RuntimeManager
         }
         catch { /* 探测失败按没有处理，改用自带链接器的 GNU 目标 */ }
         return false;
+    }
+
+    /// <summary>
+    /// SQL Server：官方只提供 Windows 安装器（SSEI 引导器 / setup.exe），没有便携 zip。
+    /// 这里把 Express 安装介质下载并解包，按面板目录生成 ConfigurationFile.ini，静默安装成独立命名实例，
+    /// 安装与启停会请求一次管理员权限；账号密码写入 sa 登录。
+    /// </summary>
+    private async Task<string> InstallSqlServerAsync(string version, string bootstrapper, string targetDir,
+        string tempExtract, IProgress<InstallProgress> progress, CancellationToken ct)
+    {
+        var def = _cfg.Service(ServiceKind.SqlServer);
+        if (string.IsNullOrWhiteSpace(def.UserName)) def.UserName = "sa";
+        if (string.IsNullOrWhiteSpace(def.Password))
+        {
+            def.Password = "MyPanel@123456";
+            _save();
+        }
+        var instanceName = SqlServerInstanceName(version);
+        var mediaDir = Path.Combine(tempExtract, "media");
+        var extractDir = Path.Combine(tempExtract, "setup");
+        Directory.CreateDirectory(mediaDir);
+        Directory.CreateDirectory(extractDir);
+
+        progress.Report(new InstallProgress
+            { Message = "正在下载 SQL Server Express 安装介质（首次可能需要几分钟）…", Percent = -1 });
+        var (okDownload, downloadOut) = await RunInstallProcessAsync(bootstrapper,
+            $"/Action=Download /MediaPath=\"{mediaDir}\" /MediaType=Core /Quiet /Language=en-US",
+            tempExtract, _paths.LogFile("sqlserver-install-download"), 900000, ct).ConfigureAwait(false);
+        if (!okDownload)
+            throw new InvalidOperationException("SQL Server 安装介质下载失败：" + Trim(downloadOut));
+
+        var coreExe = Fs.FindExecutable(mediaDir, "SQLEXPR_x64_ENU.exe");
+        if (coreExe is null)
+            throw new FileNotFoundException("SQL Server 安装介质中未找到 SQLEXPR_x64_ENU.exe");
+        var (okExtract, extractOut) = await RunInstallProcessAsync(coreExe, $"/Q /X:{extractDir}",
+            Path.GetDirectoryName(coreExe) ?? tempExtract, _paths.LogFile("sqlserver-install-extract"), 900000, ct)
+            .ConfigureAwait(false);
+        if (!okExtract)
+            throw new InvalidOperationException("SQL Server 安装介质解包失败：" + Trim(extractOut));
+        var setupExe = Fs.FindExecutable(extractDir, "setup.exe")
+                       ?? throw new FileNotFoundException("SQL Server 安装介质中未找到 setup.exe");
+
+        var dataDir = _paths.ServiceDataDir(ServiceKind.SqlServer);
+        Directory.CreateDirectory(dataDir);
+        var iniPath = Path.Combine(tempExtract, "mypanel-sqlserver.ini");
+        var password = def.Password.Replace("\"", "\"\"");
+        var ini = $"""
+[OPTIONS]
+ACTION="Install"
+ENU="True"
+QUIET="True"
+QUIETSIMPLE="False"
+IACCEPTSQLSERVERLICENSETERMS="True"
+UpdateEnabled="False"
+USEMICROSOFTUPDATE="False"
+SUPPRESSPRIVACYSTATEMENTNOTICE="True"
+SUPPRESSPAIDEDITIONNOTICE="True"
+FEATURES="SQLENGINE"
+INSTANCENAME="{instanceName}"
+INSTANCEID="{instanceName}"
+INSTALLSHAREDDIR="{PanelPaths.N(Path.Combine(targetDir, "Shared"))}"
+INSTALLSHAREDWOWDIR="{PanelPaths.N(Path.Combine(targetDir, "SharedWow"))}"
+INSTANCEDIR="{PanelPaths.N(Path.Combine(targetDir, "Instance"))}"
+SQLUSERDBDIR="{PanelPaths.N(Path.Combine(dataDir, "Data"))}"
+SQLUSERDBLOGDIR="{PanelPaths.N(Path.Combine(dataDir, "Log"))}"
+SQLTEMPDBDIR="{PanelPaths.N(Path.Combine(dataDir, "TempDB"))}"
+SQLSVCACCOUNT="NT Service\MSSQL${instanceName}"
+SQLSVCSTARTUPTYPE="Manual"
+SQLSYSADMINACCOUNTS="BUILTIN\Administrators"
+ADDCURRENTUSERASSQLADMIN="True"
+SECURITYMODE="SQL"
+SAPWD="{password}"
+TCPENABLED="1"
+NPENABLED="0"
+BROWSERSVCSTARTUPTYPE="Disabled"
+SQLCOLLATION="SQL_Latin1_General_CP1_CI_AS"
+""";
+        await File.WriteAllTextAsync(iniPath, ini, new UTF8Encoding(false), ct).ConfigureAwait(false);
+
+        progress.Report(new InstallProgress
+            { Message = $"正在安装 SQL Server {version}（会请求管理员权限）…", Percent = -1 });
+        var cmd = $"\"{setupExe}\" /ConfigurationFile=\"{iniPath}\" /Q";
+        var (okSetup, _, setupOut) = await ElevatedRunner.RunAsync(cmd, Path.GetDirectoryName(setupExe) ?? tempExtract,
+            1800000, ct).ConfigureAwait(false);
+        if (!okSetup)
+            throw new InvalidOperationException("SQL Server 安装失败：" + Trim(setupOut) +
+                "（若在权限提示里点了取消，请重新安装并允许管理员权限）");
+
+        var exe = Fs.FindExecutable(targetDir, "sqlservr.exe")
+                  ?? Fs.FindExecutable(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+                      "Microsoft SQL Server"), "sqlservr.exe");
+        if (exe is null || !File.Exists(exe))
+            throw new FileNotFoundException("SQL Server 安装完成但未找到 sqlservr.exe");
+        progress.Report(new InstallProgress { Message = $"SQL Server {version} 安装完成", Percent = 98 });
+        return exe;
+    }
+
+    /// <summary>SQL Server 命名实例名：固定前缀 MYPANEL + 版本里的字母数字（如 2025 → MYPANEL2025）。</summary>
+    public static string SqlServerInstanceName(string version) =>
+        "MYPANEL" + new string(version.Where(char.IsLetterOrDigit).ToArray());
+
+    /// <summary>
+    /// Oracle：官方介质是约 1.3 GB 的安装包 zip，解压后 setup.exe 支持响应文件静默安装。
+    /// 把 INSTALLDIR 指到面板数据卷，密码与监听端口取自服务配置，安装过程需要管理员权限。
+    /// </summary>
+    private async Task<string> InstallOracleAsync(string version, string archive, string targetDir,
+        string tempExtract, IProgress<InstallProgress> progress, CancellationToken ct)
+    {
+        var def = _cfg.Service(ServiceKind.Oracle);
+        if (string.IsNullOrWhiteSpace(def.UserName)) def.UserName = "system";
+        if (string.IsNullOrWhiteSpace(def.Password))
+        {
+            def.Password = "MyPanel@123456";
+            _save();
+        }
+        progress.Report(new InstallProgress
+            { Message = "正在解压 Oracle 安装包（约 1.3 GB，需要几分钟）…", Percent = -1 });
+        Fs.ExtractZip(archive, tempExtract);
+        var setupExe = Fs.FindExecutable(tempExtract, "setup.exe")
+                       ?? throw new FileNotFoundException("Oracle 安装包中未找到 setup.exe");
+        var setupDir = Path.GetDirectoryName(setupExe) ?? tempExtract;
+        var rspName = "mypanel-oracle.rsp";
+        var rsp = new StringBuilder()
+            .AppendLine($"INSTALLDIR={targetDir}")
+            .AppendLine($"PASSWORD={def.Password}")
+            .AppendLine($"LISTENER_PORT={def.Port}")
+            .AppendLine("CHAR_SET=AL32UTF8")
+            .AppendLine("DB_DOMAIN=")
+            .AppendLine("SOFTWARE_ONLY=FALSE")
+            .AppendLine("MODIFY_DIRECTORY_PERMISSIONS=TRUE")
+            .ToString();
+        await File.WriteAllTextAsync(Path.Combine(setupDir, rspName), rsp, new UTF8Encoding(false), ct)
+            .ConfigureAwait(false);
+
+        progress.Report(new InstallProgress
+            { Message = $"正在安装 Oracle {version}（会请求管理员权限，耗时较长）…", Percent = -1 });
+        var cmd = $"\"{setupExe}\" /s /v\"RSP_FILE={rspName}\" /v\"/L*v mypanel-oracle.log\" /v\"/qn\"";
+        var (ok, _, output) = await ElevatedRunner.RunAsync(cmd, setupDir, 1800000, ct).ConfigureAwait(false);
+        // Oracle 的静默安装可能先返回再在后台继续，这里轮询等 sqlplus.exe 就绪；
+        // 安装器已经明确失败时只再确认一次，不空等 30 分钟。
+        var deadline = Environment.TickCount64 + 1800000;
+        string? exe = Fs.FindExecutable(targetDir, "sqlplus.exe");
+        while ((exe is null || !File.Exists(exe)) && ok && Environment.TickCount64 < deadline)
+        {
+            ct.ThrowIfCancellationRequested();
+            await Task.Delay(5000, ct).ConfigureAwait(false);
+            exe = Fs.FindExecutable(targetDir, "sqlplus.exe");
+        }
+        if (exe is null || !File.Exists(exe))
+            throw new InvalidOperationException("Oracle 安装失败：" + Trim(output) +
+                "（若在权限提示里点了取消，请重新安装并允许管理员权限）");
+        progress.Report(new InstallProgress { Message = $"Oracle {version} 安装完成", Percent = 98 });
+        return exe;
+    }
+
+    private static string Trim(string text) => text.Length > 800 ? text[..800] : text;
+
+    private static async Task<(bool Ok, string Output)> RunInstallProcessAsync(
+        string exe, string args, string workDir, string logFile, int timeoutMs, CancellationToken ct)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(logFile)!);
+        var psi = new ProcessStartInfo(exe, args)
+        {
+            UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = workDir,
+            RedirectStandardOutput = true, RedirectStandardError = true
+        };
+        try
+        {
+            using var p = Process.Start(psi) ?? throw new InvalidOperationException("无法启动进程");
+            var outTask = p.StandardOutput.ReadToEndAsync(ct);
+            var errTask = p.StandardError.ReadToEndAsync(ct);
+            var wait = p.WaitForExitAsync(ct);
+            var done = await Task.WhenAny(wait, Task.Delay(timeoutMs, ct)).ConfigureAwait(false);
+            if (done != wait)
+            {
+                try { p.Kill(true); } catch { }
+                return (false, "安装步骤超时");
+            }
+            var output = (await outTask.ConfigureAwait(false) + "\n" + await errTask.ConfigureAwait(false)).Trim();
+            PanelLog.AppendProcessLog(logFile, output);
+            return (p.ExitCode == 0, output);
+        }
+        catch (Exception ex) { return (false, ex.Message); }
     }
 
     /// <summary>

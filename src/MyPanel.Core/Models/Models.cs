@@ -19,8 +19,11 @@ public enum ServiceKind
     Nginx,
     Redis,
     MySql,
+    MariaDB,
     PostgreSql,
-    MongoDB
+    MongoDB,
+    SqlServer,
+    Oracle
 }
 
 /// <summary>可托管的运行时/中间件类型。</summary>
@@ -70,7 +73,16 @@ public enum RuntimeKind
     Ruby,
 
     /// <summary>MongoDB Community Server（官方 Windows x64 免安装 zip）。</summary>
-    MongoDB
+    MongoDB,
+
+    /// <summary>MariaDB Community Server（官方 Windows x64 免安装 zip）。</summary>
+    MariaDB,
+
+    /// <summary>Microsoft SQL Server Express（官方安装器）。</summary>
+    SqlServer,
+
+    /// <summary>Oracle AI Database Free（官方 Windows x64 安装包）。</summary>
+    Oracle
 }
 
 /// <summary>运行环境页的分组。</summary>
@@ -118,8 +130,11 @@ public static class KindText
         ServiceKind.Nginx => "Nginx",
         ServiceKind.Redis => "Redis",
         ServiceKind.MySql => "MySQL",
+        ServiceKind.MariaDB => "MariaDB",
         ServiceKind.PostgreSql => "PostgreSQL",
         ServiceKind.MongoDB => "MongoDB",
+        ServiceKind.SqlServer => "SQL Server",
+        ServiceKind.Oracle => "Oracle",
         _ => kind.ToString()
     };
 
@@ -146,6 +161,9 @@ public static class KindText
         RuntimeKind.DotNet => ".NET",
         RuntimeKind.Ruby => "Ruby",
         RuntimeKind.MongoDB => "MongoDB",
+        RuntimeKind.MariaDB => "MariaDB",
+        RuntimeKind.SqlServer => "SQL Server",
+        RuntimeKind.Oracle => "Oracle",
         _ => kind.ToString()
     };
 
@@ -249,10 +267,13 @@ public sealed class ServiceDefinition
     public static ServiceDefinition CreateDefault(ServiceKind kind) => kind switch
     {
         ServiceKind.Nginx => new ServiceDefinition { Kind = kind, Port = 80 },
-        ServiceKind.Redis => new ServiceDefinition { Kind = kind, Port = 6379 },
+        ServiceKind.Redis => new ServiceDefinition { Kind = kind, Port = 6379, UserName = "default" },
         ServiceKind.MySql => new ServiceDefinition { Kind = kind, Port = 3306, UserName = "root" },
+        ServiceKind.MariaDB => new ServiceDefinition { Kind = kind, Port = 3307, UserName = "root" },
         ServiceKind.PostgreSql => new ServiceDefinition { Kind = kind, Port = 5432, UserName = "postgres" },
         ServiceKind.MongoDB => new ServiceDefinition { Kind = kind, Port = 27017, UserName = "admin" },
+        ServiceKind.SqlServer => new ServiceDefinition { Kind = kind, Port = 1433, UserName = "sa" },
+        ServiceKind.Oracle => new ServiceDefinition { Kind = kind, Port = 1521, UserName = "system" },
         _ => new ServiceDefinition { Kind = kind }
     };
 }
@@ -332,6 +353,13 @@ public sealed class PanelConfig
         {
             if (Services.All(s => s.Kind != kind))
                 Services.Add(ServiceDefinition.CreateDefault(kind));
+        }
+        // 旧配置里数据库服务的用户名可能为空（早期只有部分服务带默认账号）；
+        // 按类型补上默认用户名，应用详情的账号密码配置才能正常显示。
+        foreach (var service in Services)
+        {
+            if (string.IsNullOrWhiteSpace(service.UserName))
+                service.UserName = ServiceDefinition.CreateDefault(service.Kind).UserName ?? "";
         }
         // Nginx 端口始终与面板对外端口一致
         if (Services.FirstOrDefault(s => s.Kind == ServiceKind.Nginx) is { } nginx)

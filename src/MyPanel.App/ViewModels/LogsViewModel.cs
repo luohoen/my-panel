@@ -68,11 +68,18 @@ public sealed class LogsViewModel : ObservableObject
 
     private void Clear()
     {
-        if (_selected is null || _selected.Key == "panel") return;
+        if (_selected is null) return;
         try
         {
-            var file = _engine.LogPath(_selected.Key);
-            File.WriteAllText(file, "");
+            if (_selected.Key == "panel")
+            {
+                PanelLog.Clear();
+            }
+            else if (!PanelLog.ClearFile(_engine.LogPath(_selected.Key)))
+            {
+                PanelLog.Warn("Failed to clear log: " + _selected.Key);
+                return;
+            }
             LogText = "";
         }
         catch (Exception ex) { PanelLog.Warn("Failed to clear log: " + L.En(ex.Message)); }

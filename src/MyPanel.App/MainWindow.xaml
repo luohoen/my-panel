@@ -176,6 +176,15 @@
                                 </Border>
                             </Popup>
                         </Grid>
+
+                        <!--
+                            自动更新提示：发现新版本时出现在「帮助」后面，点击即可更新安装。
+                            不需要额外挂 IsHitTestVisibleInChrome：外层菜单 StackPanel 已经开了。
+                        -->
+                        <Button x:Name="AppUpdateBadge" Style="{StaticResource UpdateBadgeButton}" Margin="8,0,0,0"
+                                VerticalAlignment="Center" Content="{Binding AppUpdateText}"
+                                ToolTip="{loc:Loc '点击下载并安装新版本'}" Click="AppUpdate_Click"
+                                Visibility="{Binding HasAppUpdate, Converter={StaticResource BoolVisible}}" />
                     </StackPanel>
 
                     <!-- 运行状态 -->

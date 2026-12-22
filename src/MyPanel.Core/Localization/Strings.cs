@@ -479,8 +479,8 @@ public static class Strings
             "The panel only maintains its own marked block in hosts (MyPanel: begin / end); other entries are untouched. Domains point to 127.0.0.1 and are removed when a site is deleted.",
         ["打开 hosts 目录"] = "Open hosts folder",
         ["目录结构"] = "Directory layout",
-        ["参照 phpstudy 的布局：程序、下载的软件、网站、数据库数据和日志各自独立，升级或删库都不会互相影响。"] =
-            "Modeled after phpstudy: programs, downloaded software, sites, database data and logs are separate, so upgrades and database changes don't affect each other.",
+        ["程序、下载的软件、网站、数据库数据和日志各自独立，升级或删库都不会互相影响。"] =
+            "Programs, downloaded software, sites, database data and logs are kept separate, so upgrades and database changes don't affect each other.",
         ["安装目录"] = "Install directory",
         ["程序文件"] = "Program files",
         ["下载的软件"] = "Downloaded software",
@@ -1120,5 +1120,87 @@ public static class Strings
         ["安装包已不存在"] = "Installer no longer exists",
         ["请重新下载更新安装包。"] = "Download the update installer again.",
         ["重新下载"] = "Download again",
+
+        // ---- 新增数据库（MariaDB / SQL Server / Oracle）与账号密码同步 ----
+        ["MariaDB Community Server（官方 Windows x64 免安装 zip）"] =
+            "MariaDB Community Server (official Windows x64 portable zip)",
+        ["仅稳定版 / LTS"] = "Stable / LTS only",
+        ["仅稳定版"] = "Stable releases only",
+        ["官方 zip 解压即用；首次启动自动初始化数据目录，并同步面板里填写的用户名 / 密码；默认端口 3307 避免与 MySQL 冲突，可在服务配置里修改。"] =
+            "Official zip, extract and run; the data folder is initialized on first start and the panel's username / password are synced. The default port is 3307 to avoid conflicting with MySQL and can be changed in the service settings.",
+        ["Microsoft SQL Server Express（官方安装器，需管理员权限）"] =
+            "Microsoft SQL Server Express (official installer, requires administrator rights)",
+        ["使用 Microsoft 官方 Express 安装器静默安装到单独实例，安装时会请求管理员权限；面板服务配置里的用户名 / 密码在安装和启动时写入（sa 密码），默认端口 1433。SQL Server 以 Windows 服务运行，启停同样需要确认一次管理员权限。"] =
+            "Installed silently as a separate instance with Microsoft's official Express installer (requires administrator rights); the username / password in the panel's service settings are applied on install and start (sa password). Default port 1433. SQL Server runs as a Windows service, so starting and stopping also asks for administrator rights.",
+        ["Oracle AI Database Free（官方 Windows x64 安装包，需管理员权限）"] =
+            "Oracle AI Database Free (official Windows x64 installer, requires administrator rights)",
+        ["使用 Oracle 官方安装包静默安装到面板数据卷，安装时会请求管理员权限；面板服务配置里的用户名 / 密码写入 SYSTEM / SYS 账号，默认端口 1521。Oracle 以 Windows 服务运行，启停同样需要确认一次管理员权限。"] =
+            "Installed silently into the panel data volume with the official Oracle installer (requires administrator rights); the username / password in the panel's service settings are applied to the SYSTEM / SYS accounts. Default port 1521. Oracle runs as a Windows service, so starting and stopping also asks for administrator rights.",
+        ["MySQL 分支数据库，官方 Windows zip，首次启动自动初始化数据目录"] =
+            "MySQL-compatible database, official Windows zip, data folder initialized on first start",
+        ["文档型数据库，官方 Windows zip，首次启动自动初始化数据目录"] =
+            "Document database, official Windows zip, data folder initialized on first start",
+        ["Microsoft SQL Server Express，以系统服务方式运行"] =
+            "Microsoft SQL Server Express, runs as a Windows service",
+        ["Oracle AI Database Free，以系统服务方式运行"] =
+            "Oracle AI Database Free, runs as a Windows service",
+        ["这里的密码就是 Redis 访问密码（requirepass），每次启动自动写入；旧版 Redis 仅支持密码，不区分用户名。"] =
+            "The password here is the Redis access password (requirepass), written automatically on every start; Redis only supports a password, not a username.",
+        ["这里的用户名 / 密码就是 MariaDB 账号密码，每次启动自动同步，并允许 127.0.0.1 连接。"] =
+            "The username / password here are the MariaDB credentials, synced automatically on every start, with connections from 127.0.0.1 allowed.",
+        ["这里的用户名 / 密码就是 PostgreSQL 账号密码，每次启动自动同步并强制密码登录；initdb / pg_ctl 不允许管理员权限，请以普通用户运行 MyPanel。"] =
+            "The username / password here are the PostgreSQL credentials, synced automatically on every start with password authentication enforced; initdb / pg_ctl do not allow administrator rights, so run MyPanel as a normal user.",
+        ["这里的用户名 / 密码就是 MongoDB 管理员账号密码，每次启动自动同步并开启身份认证。"] =
+            "The username / password here are the MongoDB admin credentials, synced automatically on every start with authentication enabled.",
+        ["这里的用户名 / 密码就是 SQL Server 登录账号（默认 sa），安装和每次启动时自动同步；启停系统服务会请求管理员权限。"] =
+            "The username / password here are the SQL Server login (sa by default), synced on install and every start; starting/stopping the Windows service asks for administrator rights.",
+        ["这里的密码写入 Oracle 的 SYSTEM / SYS 账号，安装和每次启动时自动同步；启停系统服务会请求管理员权限。"] =
+            "The password here is applied to Oracle's SYSTEM / SYS accounts on install and every start; starting/stopping the Windows service asks for administrator rights.",
+        ["未安装 MariaDB，请先到「运行环境」安装 MariaDB。"] =
+            "MariaDB is not installed. Install MariaDB in Runtimes first.",
+        ["MariaDB 目录中未找到 mariadbd.exe / mysqld.exe"] =
+            "mariadbd.exe / mysqld.exe not found in the MariaDB folder",
+        ["MariaDB 目录中未找到 mariadb-install-db.exe"] =
+            "mariadb-install-db.exe not found in the MariaDB folder",
+        ["MariaDB 初始化失败，详见日志 "] = "MariaDB initialization failed; see log ",
+        ["PostgreSQL 账号同步失败："] = "PostgreSQL account sync failed: ",
+        ["PostgreSQL 已启动，但用面板配置的账号密码登录失败，请检查用户名与密码。"] =
+            "PostgreSQL started, but signing in with the panel's username and password failed. Check the username and password.",
+        ["MongoDB 端口被占用，无法同步账号密码"] =
+            "MongoDB port is in use; cannot sync the account",
+        ["MongoDB 账号同步失败："] = "MongoDB account sync failed: ",
+        ["连接 MongoDB 超时"] = "Timed out connecting to MongoDB",
+        ["未安装 SQL Server，请先到「运行环境」安装 SQL Server。"] =
+            "SQL Server is not installed. Install SQL Server in Runtimes first.",
+        ["SQL Server 启动失败："] = "SQL Server failed to start: ",
+        ["未安装 Oracle，请先到「运行环境」安装 Oracle。"] =
+            "Oracle is not installed. Install Oracle in Runtimes first.",
+        ["Oracle 启动失败："] = "Oracle failed to start: ",
+        ["正在准备 SQL Server 安装介质…"] = "Preparing SQL Server installation media…",
+        ["正在下载 SQL Server Express 安装介质（首次可能需要几分钟）…"] =
+            "Downloading SQL Server Express installation media (may take a few minutes the first time)…",
+        ["SQL Server 安装介质下载失败："] = "Failed to download SQL Server installation media: ",
+        ["SQL Server 安装介质中未找到 SQLEXPR_x64_ENU.exe"] =
+            "SQLEXPR_x64_ENU.exe not found in the SQL Server installation media",
+        ["SQL Server 安装介质解包失败："] = "Failed to extract SQL Server installation media: ",
+        ["SQL Server 安装介质中未找到 setup.exe"] =
+            "setup.exe not found in the SQL Server installation media",
+        ["SQL Server 安装失败："] = "SQL Server installation failed: ",
+        ["（若在权限提示里点了取消，请重新安装并允许管理员权限）"] =
+            " (if you cancelled the permission prompt, reinstall and allow administrator rights)",
+        ["SQL Server 安装完成但未找到 sqlservr.exe"] =
+            "SQL Server was installed but sqlservr.exe was not found",
+        ["正在解压 Oracle 安装包…"] = "Extracting the Oracle installer package…",
+        ["正在解压 Oracle 安装包（约 1.3 GB，需要几分钟）…"] =
+            "Extracting the Oracle installer package (about 1.3 GB, takes a few minutes)…",
+        ["Oracle 安装包中未找到 setup.exe"] = "setup.exe not found in the Oracle installer package",
+        ["Oracle 安装失败："] = "Oracle installation failed: ",
+
+        // ---- 顶部菜单栏自动更新提示 ----
+        ["点击下载并安装新版本"] = "Click to download and install the new version",
+        ["发现新版本 {version}，正在下载…"] = "New version {version} found, downloading…",
+        ["发现新版本 {version}，正在下载 {percent}%"] = "New version {version} found, downloading {percent}%",
+        ["新版本 {version} 已就绪，点击更新"] = "Version {version} is ready, click to update",
+        ["发现新版本 {version}，点击更新"] = "New version {version} found, click to update",
     };
 }

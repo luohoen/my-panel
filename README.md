@@ -7,8 +7,8 @@
 MyPanel 是一款面向 Windows 10 / 11 的本地开发环境面板，更是一块**原生为 AI Agent 而生的 Windows AI 面板**。它把网站运行所需的运行环境、服务和站点集中到一个界面里管理，同时自动登记为 AI 编程 Agent 的本地执行服务：装好之后，不用逐个手工配置，也不用记一堆命令，打开面板——或者直接让 Agent 帮你操作——就能开始干活。
 
 - **AI Agent 原生接入**：安装即登记，零配置接入 WorkBuddy、Cursor、GitHub Copilot、Claude Code、opencode、Codex 等 AI 编程工具。Agent 可以通过 MCP（18 个工具）、`mypanel` 命令或 `AGENTS.md` 直接查看状态、创建站点、启停服务、安装与切换运行环境（详见下方「配合 AI Agent 使用」）。
-- **一站式开发环境**：PHP、Python、Node.js、Go、Java、Rust、.NET、Ruby 等运行环境，Nginx / Apache / Caddy / Tomcat 等 Web 服务器，MySQL / Redis / PostgreSQL / MongoDB 等数据库，以及站点管理、PHP 扩展、配置与日志、版本更新，全部在一个面板里完成。
-- **轻量、便携、干净**：运行时全部便携安装，不写注册表、不装 Windows 服务，卸载后不残留。
+- **一站式开发环境**：PHP、Python、Node.js、Go、Java、Rust、.NET、Ruby 等运行环境，Nginx / Apache / Caddy / Tomcat 等 Web 服务器，MySQL / MariaDB / PostgreSQL / SQL Server / Oracle / Redis / MongoDB 等数据库，以及站点管理、PHP 扩展、配置与日志、版本更新，全部在一个面板里完成。
+- **轻量、便携、干净**：语言与工具运行时全部便携安装，不写注册表；仅 SQL Server / Oracle 按官方方式以 Windows 服务运行。
 - **中英双语界面**：支持**中文 / 英文**，中文系统自动显示中文、其它系统显示英文，也可在「设置 → 显示语言」里手动切换。
 
 > 一句话：把 Windows 上的本地 Web 环境交给 MyPanel，把思考和写代码留给 AI Agent。
@@ -30,11 +30,11 @@ MyPanel 是一款面向 Windows 10 / 11 的本地开发环境面板，更是一�
 - **运行环境**：按需安装和切换多个版本的 PHP、Python、Node.js、Go、Java、Rust、.NET、Ruby 等语言，以及 Nginx / Apache / Caddy / Tomcat 等 Web 服务器，支持同时下载多个版本并指定默认版本。
 - **应用更新**：在「总览 → 已安装的应用」里点开某个应用，详情顶部右侧的「检查更新」按钮一个按钮完成检查、下载和安装（进度直接显示在按钮上）；只更新这个版本，且只做同一版本线内的小版本补丁升级，不会跨大版本，更新后删除旧版本、只留新版（绑定旧版的站点自动迁移并重启，网站不中断，已装扩展与包自动同步）。
 - **多版本站点**：不同网站可以绑定不同的 PHP / Python / Node.js / Go / Java 版本，各自独立运行，不会混用默认版本；多个站点用了相同域名时会自动分配独立访问端口，点「打开」直达对应站点。
-- **数据库与工具**：MySQL、Redis、PostgreSQL、MongoDB 等可一键安装、启动和配置；Visual Studio Code、DBX、Composer、Maven、Git 等工具开箱即用。
+- **数据库与工具**：MySQL、MariaDB、PostgreSQL、SQL Server Express、Oracle AI Database Free、Redis、MongoDB 等可一键安装、启动和配置，所有数据库都能在应用详情里配置账号密码并自动同步；Visual Studio Code、DBX、Composer、Maven、Git 等工具开箱即用。
 - **PHP 扩展**：在线查看扩展状态并安装所需扩展；从某个 PHP 版本的应用详情进入时会自动选中该版本，不会装错目录。
 - **配置与日志**：配置文件用记事本打开修改，运行日志集中查看。
 - **后台常驻**：关闭窗口后静默收进系统托盘，站点和服务继续运行，双击托盘图标即可恢复界面。
-- **自动更新**：在程序里点「帮助 → 检查更新」即可完成下载与升级，装完自动重新打开面板。
+- **自动更新**：程序启动后会自动在后台检查更新并下载新版本，发现更新时顶部菜单栏「帮助」后面会出现更新提示，点一下即可完成安装；也可以点「帮助 → 检查更新」手动检查，装完自动重新打开面板。
 - **配合 AI Agent**：MyPanel 可自动登记为 WorkBuddy、Cursor、GitHub Copilot、Claude Code、opencode、Codex 等 AI 编程工具的执行服务，让它们直接管理本机网站与运行环境（见下方专节）。
 
 ## 配合 AI Agent 使用

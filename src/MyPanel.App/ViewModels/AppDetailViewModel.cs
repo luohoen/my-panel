@@ -138,6 +138,9 @@ public sealed class InstalledApp : ObservableObject
         RuntimeKind.DotNet => ".N",
         RuntimeKind.Ruby => "Rb",
         RuntimeKind.MongoDB => "Mo",
+        RuntimeKind.MariaDB => "Ma",
+        RuntimeKind.SqlServer => "MS",
+        RuntimeKind.Oracle => "Or",
         _ => "·"
     };
 }

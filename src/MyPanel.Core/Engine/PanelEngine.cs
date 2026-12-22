@@ -1144,8 +1144,11 @@ public sealed class PanelEngine
             ServiceKind.Nginx => await StartNginxAsync(def, key, ct).ConfigureAwait(false),
             ServiceKind.Redis => await StartRedisAsync(def, key, ct).ConfigureAwait(false),
             ServiceKind.MySql => await StartMySqlAsync(def, key, ct).ConfigureAwait(false),
+            ServiceKind.MariaDB => await StartMariaDbAsync(def, key, ct).ConfigureAwait(false),
             ServiceKind.PostgreSql => await StartPostgreSqlAsync(def, key, ct).ConfigureAwait(false),
             ServiceKind.MongoDB => await StartMongoDBAsync(def, key, ct).ConfigureAwait(false),
+            ServiceKind.SqlServer => await StartSqlServerAsync(def, key, ct).ConfigureAwait(false),
+            ServiceKind.Oracle => await StartOracleAsync(def, key, ct).ConfigureAwait(false),
             _ => Error("未知服务类型")
         };
         if (ok)
@@ -1281,6 +1284,77 @@ default-character-set=utf8mb4
         }, ct).ConfigureAwait(false);
     }
 
+    private async Task<bool> StartMariaDbAsync(ServiceDefinition def, string key, CancellationToken ct)
+    {
+        var instance = Runtimes.Resolve(RuntimeKind.MariaDB);
+        if (instance is null) return Error("未安装 MariaDB，请先到「运行环境」安装 MariaDB。");
+        var root = RuntimeManager.RootOf(instance);
+        var binDir = Path.GetDirectoryName(instance.ExecutablePath) ?? Path.Combine(root, "bin");
+        var dir = Paths.ServiceDataDir(ServiceKind.MariaDB);
+        var data = Path.Combine(dir, "data");
+        Directory.CreateDirectory(data);
+        var myIni = Path.Combine(dir, "my.ini");
+        var bootstrap = Path.Combine(dir, "bootstrap.sql");
+        WriteMySqlBootstrap(bootstrap, def);
+
+        var serverExe = File.Exists(instance.ExecutablePath)
+            ? instance.ExecutablePath
+            : FindInDir(binDir, "mariadbd.exe", "mysqld.exe");
+        if (serverExe is null) return Error("MariaDB 目录中未找到 mariadbd.exe / mysqld.exe");
+
+        if (!File.Exists(Path.Combine(data, "ibdata1")) && !Directory.Exists(Path.Combine(data, "mysql")))
+        {
+            var installDb = FindInDir(binDir, "mariadb-install-db.exe", "mysql_install_db.exe");
+            if (installDb is null) return Error("MariaDB 目录中未找到 mariadb-install-db.exe");
+            PanelLog.Info("First MariaDB start: initializing data folder (may take a minute)…");
+            var (okInit, output) = await RunOneShotAsync(installDb,
+                $"--datadir=\"{data}\" --port={def.Port}",
+                binDir, Paths.LogFile(key + "-init"), 180000, ct).ConfigureAwait(false);
+            PanelLog.AppendProcessLog(Paths.LogFile(key + "-init"), output);
+            if (!okInit) return Error($"MariaDB 初始化失败，详见日志 {Paths.LogFile(key + "-init")}");
+            PanelLog.Info("MariaDB data folder initialized; accounts and passwords will sync on start");
+        }
+
+        var ini = $"""
+[mysqld]
+basedir={PanelPaths.N(root)}
+datadir={PanelPaths.N(data)}
+port={def.Port}
+bind-address={def.BindAddress}
+init-file="{PanelPaths.N(bootstrap)}"
+character-set-server=utf8mb4
+default-storage-engine=INNODB
+max_connections=200
+skip-name-resolve
+log-error="{PanelPaths.N(Paths.LogFile(key))}"
+[client]
+port={def.Port}
+default-character-set=utf8mb4
+[mariadb]
+default-character-set=utf8mb4
+""";
+        File.WriteAllText(myIni, ini, new UTF8Encoding(false));
+
+        var proc = GetOrCreate(key, "MariaDB");
+        return await proc.StartAsync(new LaunchOptions
+        {
+            Key = key, Title = "MariaDB", Executable = serverExe,
+            Arguments = $"--defaults-file=\"{myIni}\" --console",
+            WorkingDirectory = root, LogFile = Paths.LogFile(key),
+            WaitForPort = def.Port, WaitTimeoutMs = 90000
+        }, ct).ConfigureAwait(false);
+    }
+
+    private static string? FindInDir(string dir, params string[] names)
+    {
+        foreach (var name in names)
+        {
+            var path = Path.Combine(dir, name);
+            if (File.Exists(path)) return path;
+        }
+        return null;
+    }
+
     /// <summary>
     /// 生成 mysqld 的 init-file 引导 SQL。
     ///
@@ -1332,8 +1406,17 @@ default-character-set=utf8mb4
             if (!okInit) return Error($"initdb 失败（若以管理员身份运行会失败），详见 {Paths.LogFile(key + "-init")}");
         }
 
+        // 启动前先放开回环 trust，启动后通过 psql 同步面板配置的账号密码，
+        // 再把 pg_hba.conf 收紧为 scram-sha-256 并重载，保证面板里的账号密码真正生效。
+        var user = string.IsNullOrWhiteSpace(def.UserName) ? "postgres" : def.UserName.Trim();
+        var password = def.Password ?? "";
+        var hba = Path.Combine(data, "pg_hba.conf");
+        File.WriteAllText(hba, "local all all trust\r\n" +
+                               "host all all 127.0.0.1/32 trust\r\n" +
+                               "host all all ::1/128 trust\r\n", new UTF8Encoding(false));
+
         var proc = GetOrCreate(key, "PostgreSQL");
-        return await proc.StartAsync(new LaunchOptions
+        var started = await proc.StartAsync(new LaunchOptions
         {
             Key = key, Title = "PostgreSQL", Executable = pgCtl,
             Arguments = $"-D \"{data}\" -l \"{Paths.LogFile(key)}\" -o \"-p {def.Port} -h {def.BindAddress}\" -w start",
@@ -1341,6 +1424,92 @@ default-character-set=utf8mb4
             LogFile = Paths.LogFile(key), WaitForPort = def.Port, WaitTimeoutMs = 60000,
             Detached = true
         }, ct).ConfigureAwait(false);
+        if (!started) return false;
+
+        var psql = RuntimeManager.FindSibling(instance, "psql.exe");
+        if (psql is null)
+        {
+            PanelLog.Warn("PostgreSQL psql.exe not found; skip account sync");
+            return true;
+        }
+        var usePassword = password.Length > 0;
+        if (usePassword || !user.Equals("postgres", StringComparison.OrdinalIgnoreCase))
+        {
+            var sqlFile = Path.Combine(data, "mypanel-account.sql");
+            var ident = user.Replace("\"", "\"\"");
+            var literal = user.Replace("'", "''");
+            var pwdLiteral = password.Replace("'", "''");
+            // 没填密码时保持免密（trust）登录，只补建自定义角色，不清空 postgres 的已有密码
+            var sql = usePassword
+                ? $"""
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '{literal}') THEN
+    CREATE ROLE "{ident}" LOGIN SUPERUSER PASSWORD '{pwdLiteral}';
+  ELSE
+    ALTER ROLE "{ident}" WITH LOGIN SUPERUSER PASSWORD '{pwdLiteral}';
+  END IF;
+END
+$$;
+ALTER ROLE postgres WITH LOGIN SUPERUSER PASSWORD '{pwdLiteral}';
+"""
+                : $"""
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '{literal}') THEN
+    CREATE ROLE "{ident}" LOGIN SUPERUSER;
+  ELSE
+    ALTER ROLE "{ident}" WITH LOGIN SUPERUSER;
+  END IF;
+END
+$$;
+""";
+            File.WriteAllText(sqlFile, sql, new UTF8Encoding(false));
+            var (okSync, syncOut) = await RunOneShotAsync(psql,
+                $"-h 127.0.0.1 -p {def.Port} -U postgres -d postgres -v ON_ERROR_STOP=1 -f \"{sqlFile}\"",
+                root, Paths.LogFile(key + "-sync"), 30000, ct).ConfigureAwait(false);
+            PanelLog.AppendProcessLog(Paths.LogFile(key + "-sync"), syncOut);
+            if (!okSync)
+            {
+                await proc.StopAsync(ct).ConfigureAwait(false);
+                return Error($"PostgreSQL 账号同步失败：{syncOut.Trim()}");
+            }
+        }
+        var lanBind = !string.Equals(def.BindAddress, "127.0.0.1", StringComparison.OrdinalIgnoreCase) &&
+                      !string.Equals(def.BindAddress, "localhost", StringComparison.OrdinalIgnoreCase);
+        if (!usePassword)
+        {
+            // 面板里没填密码：回到免密 trust，避免刚 initdb 完就收紧成 scram 导致谁都连不上
+            var trust = new StringBuilder();
+            trust.AppendLine("local all all trust");
+            trust.AppendLine("host all all 127.0.0.1/32 trust");
+            trust.AppendLine("host all all ::1/128 trust");
+            if (lanBind) trust.AppendLine("host all all 0.0.0.0/0 trust");
+            File.WriteAllText(hba, trust.ToString(), new UTF8Encoding(false));
+            Fs.RunAndCapture(pgCtl, $"-D \"{data}\" reload", 10000);
+            return true;
+        }
+        var scram = new StringBuilder();
+        scram.AppendLine("local all all scram-sha-256");
+        scram.AppendLine("host all all 127.0.0.1/32 scram-sha-256");
+        scram.AppendLine("host all all ::1/128 scram-sha-256");
+        if (lanBind) scram.AppendLine("host all all 0.0.0.0/0 scram-sha-256");
+        File.WriteAllText(hba, scram.ToString(), new UTF8Encoding(false));
+        Fs.RunAndCapture(pgCtl, $"-D \"{data}\" reload", 10000);
+
+        // 用面板配置的账号密码做一次真实登录校验，确认密码认证已经生效
+        {
+            var uri = $"postgresql://{Uri.EscapeDataString(user)}:{Uri.EscapeDataString(password)}@127.0.0.1:{def.Port}/postgres";
+            var (okLogin, loginOut) = await RunOneShotAsync(psql,
+                $"-w -d \"{uri}\" -tAc \"SELECT 1\"",
+                root, Paths.LogFile(key + "-auth"), 15000, ct).ConfigureAwait(false);
+            if (!okLogin)
+            {
+                PanelLog.Warn($"PostgreSQL password check failed: {loginOut.Trim()}");
+                return Error("PostgreSQL 已启动，但用面板配置的账号密码登录失败，请检查用户名与密码。");
+            }
+        }
+        return true;
     }
 
     private async Task<bool> StartMongoDBAsync(ServiceDefinition def, string key, CancellationToken ct)
@@ -1350,16 +1519,181 @@ default-character-set=utf8mb4
         var data = Path.Combine(Paths.ServiceDataDir(ServiceKind.MongoDB), "db");
         Directory.CreateDirectory(data);
         var mongod = instance.ExecutablePath;
-        // mongod 没有单独的 init 步骤：dbpath 目录存在即自动初始化
+        var user = string.IsNullOrWhiteSpace(def.UserName) ? "admin" : def.UserName.Trim();
+        var password = def.Password ?? "";
+        var useAuth = password.Length > 0;
+
+        if (useAuth)
+        {
+            // MongoDB 没有随包提供 shell，这里先在回环地址上以无认证方式启动一次，
+            // 用内置的极简线协议客户端创建 / 更新管理员账号，再以 --auth 正式启动。
+            var syncKey = key + "-sync";
+            var syncProc = GetOrCreate(syncKey, "MongoDB account sync");
+            var syncStarted = await syncProc.StartAsync(new LaunchOptions
+            {
+                Key = syncKey, Title = "MongoDB sync", Executable = mongod,
+                Arguments = $"--dbpath \"{data}\" --bind_ip 127.0.0.1 --port {def.Port} --logpath \"{Paths.LogFile(syncKey)}\" --logappend",
+                WorkingDirectory = Path.GetDirectoryName(mongod) ?? Paths.Root,
+                LogFile = Paths.LogFile(syncKey), WaitForPort = def.Port, WaitTimeoutMs = 60000,
+                Detached = true
+            }, ct).ConfigureAwait(false);
+            if (!syncStarted)
+            {
+                if (PortProbe.IsOpenAsync(def.Port, 200, ct).GetAwaiter().GetResult())
+                    return Error("MongoDB 端口被占用，无法同步账号密码");
+                return false;
+            }
+            bool okSync;
+            string syncError;
+            try
+            {
+                (okSync, syncError) = await MongoCredentials.UpsertAdminAsync(def.Port, user, password, ct)
+                    .ConfigureAwait(false);
+            }
+            finally
+            {
+                await syncProc.StopAsync(CancellationToken.None).ConfigureAwait(false);
+                lock (_gate) _processes.Remove(syncKey);
+            }
+            if (!okSync)
+                return Error($"MongoDB 账号同步失败：{syncError}");
+        }
+
+        var args = $"--dbpath \"{data}\" --bind_ip {def.BindAddress} --port {def.Port} --logpath \"{Paths.LogFile(key)}\" --logappend"
+                   + (useAuth ? " --auth" : "");
         var proc = GetOrCreate(key, "MongoDB");
         return await proc.StartAsync(new LaunchOptions
         {
             Key = key, Title = "MongoDB", Executable = mongod,
-            Arguments = $"--dbpath \"{data}\" --bind_ip {def.BindAddress} --port {def.Port} --logpath \"{Paths.LogFile(key)}\" --logappend",
+            Arguments = args,
             WorkingDirectory = Path.GetDirectoryName(mongod) ?? Paths.Root,
             LogFile = Paths.LogFile(key), WaitForPort = def.Port, WaitTimeoutMs = 60000,
             Detached = true
         }, ct).ConfigureAwait(false);
+    }
+
+    private static string SqlServerInstanceName(string version) => RuntimeManager.SqlServerInstanceName(version);
+
+    private async Task<bool> StartSqlServerAsync(ServiceDefinition def, string key, CancellationToken ct)
+    {
+        var instance = Runtimes.Resolve(RuntimeKind.SqlServer);
+        if (instance is null) return Error("未安装 SQL Server，请先到「运行环境」安装 SQL Server。");
+        var instanceName = SqlServerInstanceName(instance.Version);
+        // 端口固定写注册表 + 启动服务合并到同一次提权里，避免连续弹两次 UAC。
+        // 默认 1433 也显式固定，避免命名实例走动态端口。
+        var regSet = "";
+        try
+        {
+            var query = Fs.RunAndCapture("reg.exe",
+                $"query \"HKLM\\SOFTWARE\\Microsoft\\Microsoft SQL Server\\Instance Names\\SQL\" /v {instanceName}", 5000);
+            var id = query.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).LastOrDefault();
+            if (!string.IsNullOrWhiteSpace(id) && !id.StartsWith("HKLM", StringComparison.OrdinalIgnoreCase) &&
+                !id.StartsWith("End", StringComparison.OrdinalIgnoreCase) &&
+                id.Trim().StartsWith("MSSQL", StringComparison.OrdinalIgnoreCase))
+            {
+                var keyPath = $"HKLM\\SOFTWARE\\Microsoft\\Microsoft SQL Server\\{id.Trim()}\\MSSQLServer\\SuperSocketNetLib\\Tcp\\IPAll";
+                regSet = $"reg add \"{keyPath}\" /v TcpPort /t REG_SZ /d {def.Port} /f && " +
+                         $"reg add \"{keyPath}\" /v TcpDynamicPorts /t REG_SZ /d \"\" /f && ";
+            }
+        }
+        catch (Exception ex) { PanelLog.Warn("Failed to configure SQL Server port: " + ex.Message); }
+
+        var (ok, _, output) = await ElevatedRunner.RunAsync($"{regSet}net start \"MSSQL${instanceName}\"", "", 120000, ct)
+            .ConfigureAwait(false);
+        if (!ok && !await WaitForPortAsync(def.Port, 15000, ct).ConfigureAwait(false))
+            return Error($"SQL Server 启动失败：{output.Trim()}");
+
+        await SyncSqlServerLoginAsync(def, instance, key, ct).ConfigureAwait(false);
+        return true;
+    }
+
+    private async Task SyncSqlServerLoginAsync(ServiceDefinition def, RuntimeInstance instance, string key, CancellationToken ct)
+    {
+        try
+        {
+            // sqlcmd 随安装介质放到 Shared / Client SDK 等子目录里，必须递归查找；
+            // 找不到时再兜底扫系统 Program Files 下的 SQL Server 目录。
+            var sqlcmd = FindInDir(Path.Combine(Paths.RuntimesDir, "sqlserver", instance.Version), "sqlcmd.exe")
+                         ?? FindInDir(Path.Combine(RuntimeManager.RootOf(instance), "Tools"), "sqlcmd.exe")
+                         ?? Fs.FindExecutable(RuntimeManager.RootOf(instance), "sqlcmd.exe")
+                         ?? Fs.FindExecutable(Path.Combine(
+                             Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+                             "Microsoft SQL Server"), "sqlcmd.exe");
+            if (sqlcmd is null)
+            {
+                PanelLog.Warn("sqlcmd not found; SQL Server login sync skipped");
+                return;
+            }
+            var user = string.IsNullOrWhiteSpace(def.UserName) ? "sa" : def.UserName.Trim();
+            var password = def.Password ?? "";
+            if (password.Length == 0) return;
+            var u = user.Replace("]", "]]");
+            var p = password.Replace("'", "''");
+            var literal = user.Replace("'", "''");
+            var sql = $"IF NOT EXISTS (SELECT 1 FROM sys.server_principals WHERE name = N'{literal}') " +
+                      $"CREATE LOGIN [{u}] WITH PASSWORD = N'{p}', CHECK_POLICY = OFF; " +
+                      $"ELSE ALTER LOGIN [{u}] WITH PASSWORD = N'{p}', CHECK_POLICY = OFF; " +
+                      $"IF IS_SRVROLEMEMBER('sysadmin', N'{literal}') = 0 ALTER SERVER ROLE sysadmin ADD MEMBER [{u}];";
+            var (ok, output) = await RunOneShotAsync(sqlcmd,
+                $"-S 127.0.0.1,{def.Port} -E -C -b -Q \"{sql}\"",
+                RuntimeManager.RootOf(instance), Paths.LogFile(key + "-sync"), 30000, ct).ConfigureAwait(false);
+            if (!ok) PanelLog.Warn($"SQL Server login sync failed: {output.Trim()}");
+        }
+        catch (Exception ex) { PanelLog.Warn("SQL Server login sync error: " + ex.Message); }
+    }
+
+    private async Task<bool> StartOracleAsync(ServiceDefinition def, string key, CancellationToken ct)
+    {
+        var instance = Runtimes.Resolve(RuntimeKind.Oracle);
+        if (instance is null) return Error("未安装 Oracle，请先到「运行环境」安装 Oracle。");
+        var (ok, _, output) = await ElevatedRunner.RunAsync("net start OracleServiceFREE", "", 180000, ct)
+            .ConfigureAwait(false);
+        if (!ok && !await WaitForPortAsync(def.Port, 15000, ct).ConfigureAwait(false))
+            return Error($"Oracle 启动失败：{output.Trim()}");
+        await SyncOraclePasswordAsync(def, instance, key, ct).ConfigureAwait(false);
+        return true;
+    }
+
+    /// <summary>
+    /// 尽力同步 Oracle 的 SYSTEM / SYS 密码：用 sqlplus 本机 OS 认证（/ as sysdba）执行 ALTER USER。
+    /// 当前用户不在 ORA_DBA 组或 Oracle 未启用 OS 认证时登录会失败，只记警告，不阻断服务启动。
+    /// </summary>
+    private async Task SyncOraclePasswordAsync(ServiceDefinition def, RuntimeInstance instance, string key, CancellationToken ct)
+    {
+        try
+        {
+            var sqlplus = instance.ExecutablePath;
+            if (!File.Exists(sqlplus)) return;
+            var password = def.Password ?? "";
+            if (password.Length == 0) return;
+            var pwd = password.Replace("\"", "\"\"");
+            var sqlFile = Path.Combine(Paths.ServiceDataDir(ServiceKind.Oracle), "mypanel-account.sql");
+            Directory.CreateDirectory(Path.GetDirectoryName(sqlFile)!);
+            File.WriteAllText(sqlFile,
+                $"ALTER USER SYSTEM IDENTIFIED BY \"{pwd}\";\nALTER USER SYS IDENTIFIED BY \"{pwd}\";\nEXIT;\n",
+                new UTF8Encoding(false));
+            var env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["ORACLE_SID"] = "FREE"
+            };
+            // 走提权执行器容易被 UAC 反复打断；先直接以当前用户尝试，更符合本地开发场景。
+            var (ok, output) = await RunOneShotAsync(sqlplus,
+                $"-S / as sysdba @\"{sqlFile}\"", RuntimeManager.RootOf(instance), Paths.LogFile(key + "-sync"),
+                30000, ct, env).ConfigureAwait(false);
+            if (!ok) PanelLog.Warn($"Oracle password sync skipped: {output.Trim()}");
+        }
+        catch (Exception ex) { PanelLog.Warn("Oracle password sync error: " + ex.Message); }
+    }
+
+    private static async Task<bool> WaitForPortAsync(int port, int timeoutMs, CancellationToken ct)
+    {
+        var deadline = Environment.TickCount64 + timeoutMs;
+        while (Environment.TickCount64 < deadline)
+        {
+            if (await PortProbe.IsOpenAsync(port, 200, ct).ConfigureAwait(false)) return true;
+            await Task.Delay(500, ct).ConfigureAwait(false);
+        }
+        return false;
     }
 
     public async Task StopServiceAsync(ServiceKind kind, CancellationToken ct = default)
@@ -1414,6 +1748,20 @@ default-character-set=utf8mb4
                     }
                     break;
                 }
+                case ServiceKind.MariaDB:
+                {
+                    var instance = ResolveServiceRuntime(ServiceKind.MariaDB);
+                    var admin = instance is null ? null : FindInDir(
+                        Path.GetDirectoryName(instance.ExecutablePath) ?? "",
+                        "mariadb-admin.exe", "mysqladmin.exe");
+                    if (admin is not null)
+                    {
+                        var pass = string.IsNullOrEmpty(def.Password) ? "" : $"-p{def.Password} ";
+                        var user = string.IsNullOrEmpty(def.UserName) ? "root" : def.UserName;
+                        Fs.RunAndCapture(admin, $"-h 127.0.0.1 -P {def.Port} -u {user} {pass}shutdown", 8000);
+                    }
+                    break;
+                }
                 case ServiceKind.PostgreSql:
                 {
                     var instance = ResolveServiceRuntime(ServiceKind.PostgreSql);
@@ -1432,6 +1780,18 @@ default-character-set=utf8mb4
                         var data = Path.Combine(Paths.ServiceDataDir(ServiceKind.MongoDB), "db");
                         Fs.RunAndCapture(instance.ExecutablePath, $"--dbpath \"{data}\" --shutdown", 20000);
                     }
+                    break;
+                }
+                case ServiceKind.SqlServer:
+                {
+                    var version = ResolveServiceRuntime(ServiceKind.SqlServer)?.Version ?? "2025";
+                    await ElevatedRunner.RunAsync($"net stop \"MSSQL${SqlServerInstanceName(version)}\"", "", 120000, ct)
+                        .ConfigureAwait(false);
+                    break;
+                }
+                case ServiceKind.Oracle:
+                {
+                    await ElevatedRunner.RunAsync("net stop OracleServiceFREE", "", 120000, ct).ConfigureAwait(false);
                     break;
                 }
             }
@@ -1556,7 +1916,8 @@ default-character-set=utf8mb4
     }
 
     private static async Task<(bool Ok, string Output)> RunOneShotAsync(
-        string exe, string args, string workDir, string logFile, int timeoutMs, CancellationToken ct)
+        string exe, string args, string workDir, string logFile, int timeoutMs, CancellationToken ct,
+        IReadOnlyDictionary<string, string>? env = null)
     {
         if (!File.Exists(exe)) return (false, $"Executable not found: {exe}");
         Directory.CreateDirectory(Path.GetDirectoryName(logFile)!);
@@ -1566,6 +1927,8 @@ default-character-set=utf8mb4
             RedirectStandardOutput = true, RedirectStandardError = true,
             StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8
         };
+        if (env is not null)
+            foreach (var (k, v) in env) psi.Environment[k] = v;
         try
         {
             using var p = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start process");

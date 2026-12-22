@@ -324,7 +324,9 @@ public partial class MainWindow : Window
         try
         {
             foreach (var file in Directory.EnumerateFiles(_engine.Paths.LogsDir, "*.log"))
-                try { File.WriteAllText(file, ""); } catch { }
+                PanelLog.ClearFile(file);
+            PanelLog.Clear();
+            Vm?.Logs.Refresh();
             if (Vm is not null) Vm.StatusText = L.T("日志已清空");
         }
         catch (Exception ex) { MessageBox.Show(L.T(ex.Message), "MyPanel"); }
@@ -362,10 +364,47 @@ public partial class MainWindow : Window
         new Views.DonateWindow { Owner = this }.ShowDialog();
     }
 
-    private void MenuCheckUpdate_Click(object sender, RoutedEventArgs e)
+    private async void MenuCheckUpdate_Click(object sender, RoutedEventArgs e)
     {
         CloseMenus();
+        if (Vm is not null) await Vm.CancelAutoUpdateAsync();
         new UpdateWindow(_engine) { Owner = this }.ShowDialog();
+    }
+
+    /// <summary>
+    /// 点击顶部「帮助」后面的更新提示：后台自动下载完成后直接停止站点与服务、启动安装程序；
+    /// 还没下完时取消后台下载并打开更新窗口接管进度与重试。
+    /// </summary>
+    private bool _updateClickBusy;
+
+    private async void AppUpdate_Click(object sender, RoutedEventArgs e)
+    {
+        CloseMenus();
+        if (_updateClickBusy || Vm is null) return;
+        _updateClickBusy = true;
+        try
+        {
+            var installer = await Vm.PrepareAppUpdateAsync();
+            if (installer is null)
+            {
+                new UpdateWindow(_engine) { Owner = this }.ShowDialog();
+                return;
+            }
+            try
+            {
+                Vm.StatusText = L.T("正在停止站点与服务，随后自动开始更新安装…");
+                try { await _engine.StopAllAsync(); }
+                catch (Exception ex) { PanelLog.Warn("Error stopping services before update: " + L.En(ex.Message)); }
+                _engine.Updates.StartInstaller(installer);
+                await Task.Delay(450);
+                App.ExitApp();
+            }
+            catch (Exception ex)
+            {
+                Vm.ReportError(ex);
+            }
+        }
+        finally { _updateClickBusy = false; }
     }
 
     private void MenuAbout_Click(object sender, RoutedEventArgs e)

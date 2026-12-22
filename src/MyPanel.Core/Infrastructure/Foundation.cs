@@ -11,7 +11,7 @@ using MyPanel.Localization;
 namespace MyPanel.Core.Infrastructure;
 
 /// <summary>
-/// 统一的目录布局（参考 phpstudy：安装根目录下按用途分目录）。
+/// 统一的目录布局（安装根目录下按用途分目录）。
 /// <code>
 /// D:\Program Files\MyPanel\
 ///   bin\          程序本体（exe / dll / 卸载程序）——由安装程序写入
@@ -95,7 +95,7 @@ public sealed class PanelPaths
 
     /// <summary>
     /// 安装版检测：程序位于 &lt;安装目录&gt;\bin 下，且上一级具备 www / runtime / data 等数据目录，
-    /// 此时数据根就是安装目录（phpstudy 风格），而不是用户 AppData。
+    /// 此时数据根就是安装目录，而不是用户 AppData。
     /// </summary>
     public static string? InstalledRoot()
     {
@@ -186,7 +186,7 @@ public sealed class PanelPaths
 
     /// <summary>
     /// 早期版本把 .NET 本地化资源目录（de / fr / zh-Hans …）平铺在安装根目录，新版已收进 bin。
-    /// 这里顺手清掉遗留目录，让根目录保持 phpstudy 式的干净布局。判定很严格：
+    /// 这里顺手清掉遗留目录，让根目录保持干净整洁的布局。判定很严格：
     /// 目录名形如语言代码，且里面只有 *.resources.dll、没有子目录和别的文件。
     /// </summary>
     public void CleanupStrayCultureDirs()
@@ -322,6 +322,9 @@ public static class RuntimeNames
         RuntimeKind.DotNet => "dotnet",
         RuntimeKind.Ruby => "ruby",
         RuntimeKind.MongoDB => "mongodb",
+        RuntimeKind.MariaDB => "mariadb",
+        RuntimeKind.SqlServer => "sqlserver",
+        RuntimeKind.Oracle => "oracle",
         _ => kind.ToString().ToLowerInvariant()
     };
 }
@@ -333,6 +336,8 @@ public sealed class PanelLog
     private static readonly LinkedList<string> Buffer = new();
     private const int Capacity = 600;
     private static string? _logDir;
+    // 文件被占用无法截断时记录清空时的长度，读取时跳过此前的内容
+    private static readonly Dictionary<string, long> ClearedOffsets = new(StringComparer.OrdinalIgnoreCase);
 
     public static event Action<string>? LineAdded;
 
@@ -372,6 +377,63 @@ public sealed class PanelLog
         lock (Gate) return Buffer.ToArray();
     }
 
+    /// <summary>清空面板内存日志缓冲与当天日志文件。</summary>
+    public static void Clear()
+    {
+        lock (Gate)
+        {
+            Buffer.Clear();
+            if (_logDir is null) return;
+            var file = Path.Combine(_logDir, $"panel-{DateTime.Now:yyyyMMdd}.log");
+            if (!File.Exists(file)) return;
+            if (TryTruncate(file)) ClearedOffsets.Remove(file);
+            else
+            {
+                try
+                {
+                    using var fs = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                    ClearedOffsets[file] = fs.Length;
+                }
+                catch { }
+            }
+        }
+    }
+
+    /// <summary>清空某个日志文件；文件被进程占用时记录偏移量，读取时只显示之后的新内容。</summary>
+    public static bool ClearFile(string filePath)
+    {
+        try
+        {
+            if (!File.Exists(filePath))
+            {
+                lock (Gate) ClearedOffsets.Remove(filePath);
+                return true;
+            }
+            if (TryTruncate(filePath))
+            {
+                lock (Gate) ClearedOffsets.Remove(filePath);
+                return true;
+            }
+            long length;
+            using (var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                length = fs.Length;
+            lock (Gate) ClearedOffsets[filePath] = length;
+            return true;
+        }
+        catch { return false; }
+    }
+
+    private static bool TryTruncate(string path)
+    {
+        try
+        {
+            using var fs = new FileStream(path, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
+            fs.SetLength(0);
+            return true;
+        }
+        catch { return false; }
+    }
+
     /// <summary>子进程 stdout/stderr 输出：写入独立文件并转发一行摘要到面板日志。</summary>
     public static void AppendProcessLog(string filePath, string line)
     {
@@ -389,9 +451,35 @@ public sealed class PanelLog
         try
         {
             if (!File.Exists(filePath)) return "";
+            long skip;
+            lock (Gate) ClearedOffsets.TryGetValue(filePath, out skip);
             using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            using var reader = new StreamReader(fs, Encoding.UTF8);
-            var all = reader.ReadToEnd();
+            if (skip > fs.Length) skip = 0;
+            string all;
+            if (skip <= 0)
+            {
+                using var reader = new StreamReader(fs, Encoding.UTF8);
+                all = reader.ReadToEnd();
+            }
+            else
+            {
+                var bytes = new byte[fs.Length];
+                var read = 0;
+                while (read < bytes.Length)
+                {
+                    var n = fs.Read(bytes, read, bytes.Length - read);
+                    if (n <= 0) break;
+                    read += n;
+                }
+                var start = (int)Math.Min(skip, read);
+                // 偏移落在行中间时，从下一行开始显示
+                if (start > 0 && start < read && bytes[start - 1] != (byte)'\n' && bytes[start - 1] != (byte)'\r')
+                {
+                    var next = Array.IndexOf(bytes, (byte)'\n', start);
+                    start = next < 0 ? read : next + 1;
+                }
+                all = Encoding.UTF8.GetString(bytes, start, read - start);
+            }
             var lines = all.Replace("\r\n", "\n").Split('\n');
             return string.Join(Environment.NewLine, lines.Skip(Math.Max(0, lines.Length - maxLines)));
         }

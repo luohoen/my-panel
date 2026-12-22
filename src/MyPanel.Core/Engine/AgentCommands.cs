@@ -365,6 +365,9 @@ public static class AgentCommands
             "caddy" => RuntimeKind.Caddy,
             "tomcat" => RuntimeKind.Tomcat,
             "mongodb" or "mongo" => RuntimeKind.MongoDB,
+            "mariadb" => RuntimeKind.MariaDB,
+            "sqlserver" or "mssql" or "sql" => RuntimeKind.SqlServer,
+            "oracle" => RuntimeKind.Oracle,
             _ => default
         };
         return Enum.IsDefined(kind);
@@ -376,7 +379,11 @@ public static class AgentCommands
         kind = text.ToLowerInvariant() switch
         {
             "mysql" => ServiceKind.MySql,
+            "mariadb" => ServiceKind.MariaDB,
+            "mongodb" or "mongo" => ServiceKind.MongoDB,
             "postgresql" or "postgres" => ServiceKind.PostgreSql,
+            "sqlserver" or "mssql" or "sql" => ServiceKind.SqlServer,
+            "oracle" => ServiceKind.Oracle,
             _ => default
         };
         return Enum.IsDefined(kind);

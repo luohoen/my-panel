@@ -432,6 +432,33 @@ public sealed class UpdateService
         return target;
     }
 
+    /// <summary>
+    /// 检查下载目录里是否已有本版本且校验通过的安装包（自动检查更新在每次启动时复用，
+    /// 避免重复下载几十 MB；校验不通过返回 null 让调用方重新下载）。
+    /// </summary>
+    public async Task<string?> FindCachedInstallerAsync(UpdateManifest manifest, CancellationToken ct = default)
+    {
+        try
+        {
+            if (manifest.Parts.Count > 0) return null;
+            var version = Normalize(manifest.Version);
+            var target = Path.Combine(DownloadDir, $"MyPanelSetup-{version?.ToString(3) ?? "latest"}.exe");
+            if (!File.Exists(target)) return null;
+            if (!string.IsNullOrWhiteSpace(manifest.Sha256))
+            {
+                var actual = await Fs.Sha256Async(target, ct).ConfigureAwait(false);
+                if (!actual.Equals(manifest.Sha256.Trim(), StringComparison.OrdinalIgnoreCase)) return null;
+            }
+            else if (manifest.Size > 0 && new FileInfo(target).Length != manifest.Size)
+            {
+                return null;
+            }
+            return target;
+        }
+        catch (OperationCanceledException) { throw; }
+        catch { return null; }
+    }
+
     /// <summary>逐片下载、逐片校验，再按顺序拼回一个完整的 MyPanelSetup.exe。</summary>
     private async Task DownloadPartsAsync(UpdateManifest manifest, string target,
         IProgress<InstallProgress>? progress, CancellationToken ct)

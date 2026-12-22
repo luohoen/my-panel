@@ -132,7 +132,9 @@ public partial class UpdateWindow : Window
 
         try
         {
-            _installer = await _engine.Updates.DownloadAsync(_check.Manifest, progress, FreshToken().Token);
+            // 自动检查更新已经下载并校验过同一版本时直接复用，不必再下一遍
+            _installer = await _engine.Updates.FindCachedInstallerAsync(_check.Manifest, FreshToken().Token)
+                         ?? await _engine.Updates.DownloadAsync(_check.Manifest, progress, FreshToken().Token);
             if (!IsVisible) return;
             SetStage(Stage.Ready, L.T("更新已就绪"),
                 L.T("安装包已下载并通过校验。点击「立即重启并安装」后将自动停止站点与服务，并显示更新安装动画。"),

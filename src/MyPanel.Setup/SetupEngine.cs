@@ -35,7 +35,7 @@ public static class SetupEngine
     private const string UninstallKey = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\MyPanel";
     private const string PayloadResource = "payload.zip";
 
-    /// <summary>程序文件放在 bin\ 下，安装目录根只保留各类数据目录（phpstudy 风格）。</summary>
+    /// <summary>程序文件放在 bin\ 下，安装目录根只保留各类数据目录。</summary>
     public static string AppDirOf(string installDir) => Path.Combine(installDir, "bin");
 
     /// <summary>安装时创建的数据目录：下载的软件、网站、数据库等都在这里。</summary>

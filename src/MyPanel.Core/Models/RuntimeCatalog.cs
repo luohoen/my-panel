@@ -69,7 +69,7 @@ public static partial class RuntimeCatalog
                 Homepage = "https://windows.php.net/download/",
                 Note = "版本列表来自 PHP 官方 releases.json，自动选择 NTS x64 构建。"
                        + "安装后自动生成 php.ini 并启用 curl / openssl / mbstring / zip 等常用扩展，命令行 php 与 Composer 装好即可直接用。",
-                ProbeDirectories = [@"C:\php", @"C:\Program Files\php", @"C:\phpstudy_pro\Extensions\php"],
+                ProbeDirectories = [@"C:\php", @"C:\Program Files\php"],
                 FallbackVersions = ["8.5.12-1", "8.4.27-1", "8.3.36-1", "8.2.35-1"]
             },
             new()
@@ -179,6 +179,47 @@ public static partial class RuntimeCatalog
                        + "不需要单独安装 MongoDB Shell，装好即可用 mongod。",
                 ProbeDirectories = [@"C:\Program Files\MongoDB", @"C:\mongodb"],
                 FallbackVersions = ["9.0.9", "8.3.18", "8.0.40", "7.0.50"]
+            },
+            new()
+            {
+                Kind = RuntimeKind.MariaDB, Category = RuntimeCategory.Database, Service = ServiceKind.MariaDB,
+                Name = "MariaDB", Description = "MariaDB Community Server（官方 Windows x64 免安装 zip）",
+                DefaultVersion = "11.8.10", VersionChannel = "仅稳定版 / LTS",
+                UrlTemplate = "https://archive.mariadb.org/mariadb-{version}/winx64-packages/mariadb-{version}-winx64.zip",
+                Executable = @"bin\mariadbd.exe", VersionArguments = "--version",
+                Homepage = "https://mariadb.org/download/",
+                Note = "官方 zip 解压即用；首次启动自动初始化数据目录，并同步面板里填写的用户名 / 密码；"
+                       + "默认端口 3307 避免与 MySQL 冲突，可在服务配置里修改。",
+                ProbeDirectories = [@"C:\Program Files\MariaDB 11.8", @"C:\Program Files\MariaDB 11.4", @"C:\mariadb"],
+                FallbackVersions = ["11.8.10", "11.4.5", "10.11.10"]
+            },
+            new()
+            {
+                Kind = RuntimeKind.SqlServer, Category = RuntimeCategory.Database, Service = ServiceKind.SqlServer,
+                Name = "SQL Server", Description = "Microsoft SQL Server Express（官方安装器，需管理员权限）",
+                DefaultVersion = "2025", VersionChannel = "仅正式版",
+                UrlTemplate = "https://download.microsoft.com/download/ffd82b4c-9955-47c0-8efe-6290f7795cf6/SQL2025-SSEI-Expr.exe",
+                Executable = "sqlservr.exe", VersionArguments = "-v",
+                Homepage = "https://www.microsoft.com/sql-server/sql-server-downloads",
+                Note = "使用 Microsoft 官方 Express 安装器静默安装到单独实例，安装时会请求管理员权限；"
+                       + "面板服务配置里的用户名 / 密码在安装和启动时写入（sa 密码），默认端口 1433。"
+                       + "SQL Server 以 Windows 服务运行，启停同样需要确认一次管理员权限。",
+                ProbeDirectories = [],
+                FallbackVersions = ["2025"]
+            },
+            new()
+            {
+                Kind = RuntimeKind.Oracle, Category = RuntimeCategory.Database, Service = ServiceKind.Oracle,
+                Name = "Oracle", Description = "Oracle AI Database Free（官方 Windows x64 安装包，需管理员权限）",
+                DefaultVersion = "23.26.0", VersionChannel = "仅稳定版",
+                UrlTemplate = "https://download.oracle.com/otn-pub/otn_software/db-free/oracle-ai-database-free-26ai-23.26.0.windows.x64.zip",
+                Executable = @"bin\sqlplus.exe", VersionArguments = "-V",
+                Homepage = "https://www.oracle.com/database/free/",
+                Note = "使用 Oracle 官方安装包静默安装到面板数据卷，安装时会请求管理员权限；"
+                       + "面板服务配置里的用户名 / 密码写入 SYSTEM / SYS 账号，默认端口 1521。"
+                       + "Oracle 以 Windows 服务运行，启停同样需要确认一次管理员权限。",
+                ProbeDirectories = [],
+                FallbackVersions = ["23.26.0"]
             },
             new()
             {
@@ -906,6 +947,9 @@ public static partial class RuntimeCatalog
                 RuntimeKind.DotNet => await FetchDotNetStableAsync(http, ct).ConfigureAwait(false),
                 RuntimeKind.Ruby => await FetchRubyStableAsync(http, ct).ConfigureAwait(false),
                 RuntimeKind.MongoDB => await FetchMongoDBStableAsync(http, ct).ConfigureAwait(false),
+                RuntimeKind.MariaDB => await FetchMariaDbStableAsync(http, ct).ConfigureAwait(false),
+                RuntimeKind.SqlServer => await FetchSqlServerStableAsync(http, ct).ConfigureAwait(false),
+                RuntimeKind.Oracle => await FetchOracleStableAsync(http, ct).ConfigureAwait(false),
                 _ => []
             };
             return list.Count > 0 ? list : null;
@@ -1127,6 +1171,65 @@ public static partial class RuntimeCatalog
         }
         return candidates.OrderBy(v => v, VersionDescending).Take(6).ToList();
     }
+
+    /// <summary>
+    /// MariaDB：官方 REST API 列出各版本线的最新补丁，只保留 Stable / LTS 版本线，
+    /// 按 minor 去重后从新到旧返回。
+    /// </summary>
+    private static async Task<List<string>> FetchMariaDbStableAsync(HttpClient http, CancellationToken ct)
+    {
+        var index = await http.GetStringAsync("https://downloads.mariadb.org/rest-api/mariadb/", ct)
+            .ConfigureAwait(false);
+        using var doc = JsonDocument.Parse(index);
+        var majors = new List<string>();
+        foreach (var item in doc.RootElement.GetProperty("major_releases").EnumerateArray())
+        {
+            var id = item.TryGetProperty("release_id", out var rid) ? rid.GetString() ?? "" : "";
+            var status = item.TryGetProperty("release_status", out var st) ? st.GetString() ?? "" : "";
+            if (!Regex.IsMatch(id, @"^\d+\.\d+$")) continue;
+            if (!status.Equals("Stable", StringComparison.OrdinalIgnoreCase)) continue;
+            majors.Add(id);
+        }
+        var candidates = new List<string>();
+        foreach (var major in majors.OrderByDescending(m => m, VersionDescending).Take(4))
+        {
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                var json = await http.GetStringAsync(
+                    $"https://downloads.mariadb.org/rest-api/mariadb/{major}/", ct).ConfigureAwait(false);
+                using var releaseDoc = JsonDocument.Parse(json);
+                if (!releaseDoc.RootElement.TryGetProperty("releases", out var releases)) continue;
+                foreach (var release in releases.EnumerateObject())
+                    if (Regex.IsMatch(release.Name, @"^\d+\.\d+\.\d+$"))
+                        candidates.Add(release.Name);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                Infrastructure.PanelLog.Warn($"Failed to list MariaDB {major} releases: {ex.Message}");
+            }
+        }
+        return LatestPerMinor(candidates, 6);
+    }
+
+    /// <summary>SQL Server：从 Microsoft 官方下载页解析当前 Express 大版本，解析失败退回已知版本。</summary>
+    private static async Task<List<string>> FetchSqlServerStableAsync(HttpClient http, CancellationToken ct)
+    {
+        var html = await http.GetStringAsync("https://www.microsoft.com/en-us/sql-server/sql-server-downloads", ct)
+            .ConfigureAwait(false);
+        var years = Regex.Matches(html, @"SQL(20\d\d)-SSEI-Expr")
+            .Select(m => m.Groups[1].Value)
+            .Distinct()
+            .OrderByDescending(v => v, StringComparer.Ordinal)
+            .Take(3)
+            .ToList();
+        if (years.Count == 0) years.Add("2025");
+        return years;
+    }
+
+    /// <summary>Oracle：Oracle AI Database Free 目前仅一个 Windows 安装介质版本。</summary>
+    private static Task<List<string>> FetchOracleStableAsync(HttpClient http, CancellationToken ct) =>
+        Task.FromResult(new List<string> { "23.26.0" });
 
     private static async Task<List<string>> FetchDbxStableAsync(HttpClient http, CancellationToken ct)
     {
