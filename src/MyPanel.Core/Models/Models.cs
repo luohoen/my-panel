@@ -235,10 +235,32 @@ public sealed class SiteDefinition
     public bool Enabled { get; set; } = true;
 
     /// <summary>
-    /// 是否开启外网访问（Cloudflare Tunnel 快速隧道）。
-    /// 开启后站点会分配独立访问端口，站点启动时自动拉起隧道，停止时一并停止；重启面板后地址会变化。
+    /// 是否开启外网访问（Cloudflare Tunnel）。
+    /// 开启后站点会分配独立访问端口，站点启动时自动拉起隧道，停止时一并停止。
+    /// 默认使用快速隧道（地址重启后会变化）；配置了自有域名后走命名隧道（地址固定）。
     /// </summary>
     public bool TunnelEnabled { get; set; }
+
+    /// <summary>外网访问通道："quick"（默认，临时地址）或 "named"（自有域名 / 命名隧道）。</summary>
+    public string TunnelMode { get; set; } = "";
+
+    /// <summary>命名隧道的公网域名，如 demo.example.com（仅在 TunnelMode = named 时使用）。</summary>
+    public string TunnelHostname { get; set; } = "";
+
+    /// <summary>命名隧道引用的凭据 Id（对应 PanelConfig.TunnelCredentials）。</summary>
+    public string TunnelCredentialId { get; set; } = "";
+
+    /// <summary>是否已配置并选用自有域名（命名隧道）。</summary>
+    [JsonIgnore]
+    public bool UsesNamedTunnel =>
+        string.Equals(TunnelMode, "named", StringComparison.OrdinalIgnoreCase) &&
+        HasNamedConfig;
+
+    /// <summary>是否保存过自有域名配置（不区分当前是否选用）。</summary>
+    [JsonIgnore]
+    public bool HasNamedConfig =>
+        !string.IsNullOrEmpty(TunnelHostname) && !string.IsNullOrEmpty(TunnelCredentialId);
+
     public bool CreatedSample { get; set; }
 
     [JsonIgnore]
@@ -303,6 +325,27 @@ public sealed class RuntimeInstance
     public string DisplayName => $"{KindText.Runtime(Kind)} {Version}";
 }
 
+/// <summary>
+/// Cloudflare 命名隧道凭据（Token）。Token 是敏感信息，落盘前用 Windows DPAPI 加密，
+/// 只在启动 cloudflared 时解密并通过环境变量传入，不写日志、不进命令行。
+/// </summary>
+public sealed class TunnelCredential
+{
+    public string Id { get; set; } = Guid.NewGuid().ToString("N")[..8];
+    public string Name { get; set; } = "Cloudflare 隧道";
+
+    /// <summary>DPAPI（当前用户）加密后的 Tunnel Token（Base64）。</summary>
+    public string TokenEnc { get; set; } = "";
+
+    /// <summary>从 Token 解出的账号 Tag（用于打开 Cloudflare 控制台深链）。</summary>
+    public string AccountTag { get; set; } = "";
+
+    /// <summary>从 Token 解出的隧道 Id。</summary>
+    public string TunnelId { get; set; } = "";
+
+    public DateTime CreatedAt { get; set; } = DateTime.Now;
+}
+
 /// <summary>某个运行时的在线版本列表缓存，随 panel.json 一起持久化，重启后不必重新联网获取。</summary>
 public sealed class VersionCacheEntry
 {
@@ -341,6 +384,9 @@ public sealed class PanelConfig
     public List<ServiceDefinition> Services { get; set; } = [];
     public List<RuntimeInstance> Runtimes { get; set; } = [];
 
+    /// <summary>全机保存的 Cloudflare 命名隧道凭据；多个站点可复用同一个隧道。</summary>
+    public List<TunnelCredential> TunnelCredentials { get; set; } = [];
+
     /// <summary>每种运行时的默认版本（为空时使用最新已安装版本）。</summary>
     public Dictionary<string, string> ActiveVersions { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
@@ -356,6 +402,7 @@ public sealed class PanelConfig
         Sites ??= [];
         Runtimes ??= [];
         Services ??= [];
+        TunnelCredentials ??= [];
         ActiveVersions ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         PathVersions ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         OnlineVersions ??= new Dictionary<string, VersionCacheEntry>(StringComparer.OrdinalIgnoreCase);

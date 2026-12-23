@@ -404,6 +404,9 @@ public static class SiteCloneExtensions
         AutoStart = s.AutoStart,
         Enabled = s.Enabled,
         TunnelEnabled = s.TunnelEnabled,
+        TunnelMode = s.TunnelMode,
+        TunnelHostname = s.TunnelHostname,
+        TunnelCredentialId = s.TunnelCredentialId,
         CreatedSample = s.CreatedSample
     };
 }

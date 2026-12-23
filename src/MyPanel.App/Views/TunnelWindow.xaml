@@ -30,23 +30,38 @@
                         Click="Close_Click" ToolTip="{loc:Loc '关闭'}" />
             </Grid>
 
-            <StackPanel Grid.Row="1" Margin="26,20,26,22">
+            <!-- ============ 主界面：状态 / 公网地址 / 二维码 / 开关 ============ -->
+            <StackPanel Grid.Row="1" Margin="26,20,26,22"
+                        Visibility="{Binding ShowMain, Converter={StaticResource BoolVisible}}">
                 <TextBlock Text="{Binding SiteName}" FontSize="18" FontWeight="SemiBold" />
 
                 <!-- 状态卡：状态胶囊 + 说明 + 公网地址 / 二维码 / 下载进度 -->
                 <Border Style="{StaticResource SoftCard}" Padding="16,14" Margin="0,12,0,0">
                     <StackPanel>
-                        <Border Background="{Binding StatusSoftBrush}" CornerRadius="7" Padding="9,4"
-                                HorizontalAlignment="Left">
-                            <StackPanel Orientation="Horizontal">
-                                <Ellipse Width="6" Height="6" Fill="{Binding StatusBrush}" VerticalAlignment="Center" />
-                                <TextBlock Text="{Binding StatusText}" FontSize="11.5" Margin="6,0,0,0"
-                                           Foreground="{Binding StatusBrush}" />
-                            </StackPanel>
-                        </Border>
+                        <StackPanel Orientation="Horizontal">
+                            <Border Background="{Binding StatusSoftBrush}" CornerRadius="7" Padding="9,4">
+                                <StackPanel Orientation="Horizontal">
+                                    <Ellipse Width="6" Height="6" Fill="{Binding StatusBrush}" VerticalAlignment="Center" />
+                                    <TextBlock Text="{Binding StatusText}" FontSize="11.5" Margin="6,0,0,0"
+                                               Foreground="{Binding StatusBrush}" />
+                                </StackPanel>
+                            </Border>
+                            <Border Background="{StaticResource AccentSoftBrush}" CornerRadius="7" Padding="9,4"
+                                    Margin="6,0,0,0"
+                                    Visibility="{Binding ShowUrlTag, Converter={StaticResource BoolVisible}}">
+                                <TextBlock Text="{Binding UrlTagText}" FontSize="11.5"
+                                           Foreground="{StaticResource AccentBrush}" />
+                            </Border>
+                        </StackPanel>
 
                         <TextBlock Text="{Binding StatusDetail}" Style="{StaticResource Muted}" TextWrapping="Wrap"
                                    LineHeight="19" Margin="0,10,0,0" />
+
+                        <!-- 快速隧道被 429 限流时，直接引导改用自有域名 -->
+                        <Button Style="{StaticResource SecondaryButton}" Content="{Binding UseNamedText}"
+                                Command="{Binding OpenConfigCommand}" HorizontalAlignment="Left"
+                                Height="28" MinWidth="0" Padding="12,0" FontSize="12.5" Margin="0,10,0,0"
+                                Visibility="{Binding Show429Hint, Converter={StaticResource BoolVisible}}" />
 
                         <Grid Margin="0,12,0,0"
                               Visibility="{Binding HasUrl, Converter={StaticResource BoolVisible}}">
@@ -86,13 +101,114 @@
 
                 <TextBlock Text="{Binding Note}" Style="{StaticResource Muted}" FontSize="12" Margin="0,12,0,0" />
 
-                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,18,0,0">
+                <!-- 通道入口：使用自有域名 / 改用临时地址 / 管理自有域名 -->
+                <WrapPanel Margin="0,8,0,0">
+                    <Button Style="{StaticResource GhostButton}" Content="{Binding ModeLinkText}"
+                            Command="{Binding ModeLinkCommand}" IsEnabled="{Binding CanModeLink}"
+                            Foreground="{StaticResource AccentBrush}" Padding="0,0" Height="24"
+                            FontSize="12" Margin="0,0,14,0" />
+                    <Button Style="{StaticResource GhostButton}" Content="{Binding ManageNamedText}"
+                            Command="{Binding OpenConfigCommand}" IsEnabled="{Binding CanModeLink}"
+                            Foreground="{StaticResource MutedBrush}" Padding="0,0" Height="24" FontSize="12"
+                            Visibility="{Binding ShowManageNamed, Converter={StaticResource BoolVisible}}" />
+                </WrapPanel>
+
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
                     <Button Style="{StaticResource SecondaryButton}" Content="{loc:Loc '关闭'}"
                             Click="Close_Click" />
                     <Button Style="{StaticResource PrimaryButton}" Content="{Binding PrimaryText}"
                             Command="{Binding ToggleCommand}" IsEnabled="{Binding CanToggle}"
                             MinWidth="112" Margin="8,0,0,0" />
                 </StackPanel>
+            </StackPanel>
+
+            <!-- ============ 自有域名配置表单（命名隧道） ============ -->
+            <StackPanel Grid.Row="1" Margin="26,14,26,22"
+                        Visibility="{Binding IsConfiguring, Converter={StaticResource BoolVisible}}">
+                <StackPanel Orientation="Horizontal" Margin="0,0,0,2">
+                    <Button Style="{StaticResource GhostButton}" Content="{Binding ConfigBackText}"
+                            Command="{Binding CancelConfigCommand}" IsEnabled="{Binding CanEditConfig}"
+                            Foreground="{StaticResource MutedBrush}" Padding="0,0" Height="26" FontSize="12.5" />
+                </StackPanel>
+                <TextBlock Text="{Binding ConfigTitle}" FontSize="17" FontWeight="SemiBold" Margin="0,2,0,0" />
+                <TextBlock Text="{Binding NoDomainHint}" Style="{StaticResource Muted}" FontSize="11.5"
+                           TextWrapping="Wrap" LineHeight="17" Margin="0,6,0,0" />
+
+                <Border Style="{StaticResource SoftCard}" Padding="14,12" Margin="0,10,0,0">
+                    <StackPanel>
+                        <TextBlock Text="{Binding ConfigStep1}" FontSize="12.5" TextWrapping="Wrap" LineHeight="18" />
+                        <Button Style="{StaticResource SecondaryButton}" Content="{Binding OpenConsoleText}"
+                                Command="{Binding OpenConsoleCommand}" HorizontalAlignment="Left"
+                                Height="28" MinWidth="0" Padding="12,0" FontSize="12.5" Margin="0,8,0,0" />
+
+                        <Grid Margin="0,8,0,0"
+                              Visibility="{Binding HasLocalAddress, Converter={StaticResource BoolVisible}}">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBox Grid.Column="0" Style="{StaticResource ModernTextBox}" IsReadOnly="True"
+                                     Text="{Binding LocalAddress, Mode=OneWay}" FontFamily="{StaticResource MonoFont}"
+                                     FontSize="11.5" Height="30" Padding="9,0" VerticalContentAlignment="Center" />
+                            <Button Grid.Column="1" Style="{StaticResource SecondaryButton}"
+                                    Content="{Binding CopyLocalText}" Command="{Binding CopyLocalCommand}"
+                                    Height="30" MinWidth="0" Padding="11,0" FontSize="12" Margin="6,0,0,0" />
+                        </Grid>
+
+                        <TextBlock Text="{Binding ConfigStep2}" FontSize="12.5" TextWrapping="Wrap"
+                                   LineHeight="18" Margin="0,10,0,0" />
+                    </StackPanel>
+                </Border>
+
+                <!-- 已保存的隧道（多站点可复用同一个 Token） -->
+                <StackPanel Margin="0,10,0,0"
+                            Visibility="{Binding ShowCredentialPicker, Converter={StaticResource BoolVisible}}">
+                    <TextBlock Text="{loc:Loc '已保存的隧道'}" Style="{StaticResource Muted}" FontSize="11.5" />
+                    <ComboBox Style="{StaticResource ModernComboBox}" Height="32" Margin="0,4,0,0"
+                              ItemsSource="{Binding SavedTunnels}" SelectedItem="{Binding SelectedCredential, Mode=TwoWay}"
+                              DisplayMemberPath="Label" />
+                </StackPanel>
+
+                <StackPanel Margin="0,10,0,0"
+                            Visibility="{Binding ShowTokenInput, Converter={StaticResource BoolVisible}}">
+                    <TextBlock Text="{Binding TokenLabel}" Style="{StaticResource Muted}" FontSize="11.5" />
+                    <TextBox Style="{StaticResource ModernTextBox}" Height="32" Margin="0,4,0,0"
+                             FontFamily="{StaticResource MonoFont}" FontSize="11.5" Padding="9,0"
+                             Text="{Binding TokenInput, UpdateSourceTrigger=PropertyChanged}" />
+                    <TextBlock Text="{Binding TokenStatus}" Foreground="{Binding TokenStatusBrush}"
+                               FontSize="11.5" TextWrapping="Wrap" Margin="0,4,0,0"
+                               Visibility="{Binding HasTokenStatus, Converter={StaticResource BoolVisible}}" />
+                </StackPanel>
+
+                <StackPanel Margin="0,10,0,0">
+                    <TextBlock Text="{Binding HostnameLabel}" Style="{StaticResource Muted}" FontSize="11.5" />
+                    <TextBox Style="{StaticResource ModernTextBox}" Height="32" Margin="0,4,0,0"
+                             Text="{Binding HostnameInput, UpdateSourceTrigger=PropertyChanged}" />
+                    <TextBlock Text="{Binding HostnameStatus}" Foreground="{Binding HostnameStatusBrush}"
+                               FontSize="11.5" TextWrapping="Wrap" Margin="0,4,0,0"
+                               Visibility="{Binding HasHostnameStatus, Converter={StaticResource BoolVisible}}" />
+                </StackPanel>
+
+                <TextBlock Text="{Binding ConfigError}" Foreground="{StaticResource RedBrush}" FontSize="12.5"
+                           TextWrapping="Wrap" Margin="0,10,0,0"
+                           Visibility="{Binding HasConfigError, Converter={StaticResource BoolVisible}}" />
+
+                <Grid Margin="0,16,0,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <Button Grid.Column="0" Style="{StaticResource DangerButton}" Content="{Binding DeleteConfigText}"
+                            Command="{Binding DeleteConfigCommand}" IsEnabled="{Binding CanEditConfig}"
+                            Visibility="{Binding IsEditingNamed, Converter={StaticResource BoolVisible}}" />
+                    <Button Grid.Column="2" Style="{StaticResource SecondaryButton}" Content="{loc:Loc '取消'}"
+                            Command="{Binding CancelConfigCommand}" IsEnabled="{Binding CanEditConfig}" />
+                    <Button Grid.Column="3" Style="{StaticResource PrimaryButton}" Content="{Binding SaveConfigText}"
+                            Command="{Binding SaveConfigCommand}" IsEnabled="{Binding CanEditConfig}"
+                            MinWidth="100" Margin="8,0,0,0" />
+                </Grid>
             </StackPanel>
         </Grid>
     </Border>

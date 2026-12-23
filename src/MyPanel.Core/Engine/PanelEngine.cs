@@ -361,8 +361,8 @@ public sealed class PanelEngine
     /// </summary>
     public bool NormalizeSiteAccessPorts()
     {
-        // 同名站点需要独立访问端口；开启外网访问的站点同样需要，隧道才能直达对应站点
-        var enabled = Config.Sites.Where(s => s.Enabled || s.TunnelEnabled).ToList();
+        // 同名站点需要独立访问端口；开启外网访问或配置了自有域名的站点同样需要，隧道才能直达对应站点
+        var enabled = Config.Sites.Where(s => s.Enabled || s.TunnelEnabled || s.HasNamedConfig).ToList();
         var duplicates = enabled
             .SelectMany(s => s.DomainList.Select(d => (Site: s, Domain: d.Trim().ToLowerInvariant())))
             .GroupBy(x => x.Domain)
@@ -381,10 +381,11 @@ public sealed class PanelEngine
         var changed = false;
         var next = 0;
         var assigned = new List<string>();
-        // 先回收不再需要独立端口的站点（取消外网访问 / 域名不再重复）
+        // 先回收不再需要独立端口的站点（取消外网访问且没配自有域名 / 域名不再重复）
+        // 配置了自有域名（命名隧道）的站点要保留独立端口：Cloudflare 的 Service 地址写死了这个端口
         foreach (var site in Config.Sites)
         {
-            var needed = enabled.Contains(site) && (duplicates.Contains(site.Id) || site.TunnelEnabled);
+            var needed = enabled.Contains(site) && (duplicates.Contains(site.Id) || site.TunnelEnabled || site.HasNamedConfig);
             if (!needed && site.AccessPort != 0)
             {
                 site.AccessPort = 0;
@@ -393,7 +394,7 @@ public sealed class PanelEngine
         }
         foreach (var site in enabled)
         {
-            var needed = duplicates.Contains(site.Id) || site.TunnelEnabled;
+            var needed = duplicates.Contains(site.Id) || site.TunnelEnabled || site.HasNamedConfig;
             if (!needed) continue;
             if (site.AccessPort > 0 && !busy.Contains(site.AccessPort))
             {
@@ -411,6 +412,28 @@ public sealed class PanelEngine
         if (changed)
             PanelLog.Info("Assigned dedicated access ports: " + string.Join(", ", assigned));
         return changed;
+    }
+
+    /// <summary>
+    /// 配置自有域名时提前给站点分配独立访问端口，界面才能把
+    /// 「http://127.0.0.1:&lt;端口&gt;」作为 Cloudflare 的 Service 地址复制给用户。
+    /// 端口会随站点保存（配置了自有域名的站点始终保留该端口）。
+    /// </summary>
+    public int EnsureTunnelAccessPort(SiteDefinition site)
+    {
+        if (site.AccessPort > 0) return site.AccessPort;
+        var busy = new HashSet<int> { Config.HttpPort, Config.SitePortBase, Config.PhpCgiBasePort };
+        foreach (var service in Config.Services) if (service.Port > 0) busy.Add(service.Port);
+        foreach (var other in Config.Sites)
+        {
+            if (other.ListenPort > 0) busy.Add(other.ListenPort);
+            if (other.PhpCgiPort > 0) busy.Add(other.PhpCgiPort);
+            if (other.AccessPort > 0) busy.Add(other.AccessPort);
+        }
+        var port = Config.HttpPort + 20000 + 1;
+        while (busy.Contains(port) || !PortProbe.IsFree(port)) port++;
+        site.AccessPort = port;
+        return port;
     }
 
     /// <summary>

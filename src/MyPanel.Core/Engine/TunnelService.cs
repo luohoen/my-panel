@@ -23,12 +23,12 @@ public sealed record TunnelStatus(
     double Progress = -1);
 
 /// <summary>
-/// 内网穿透：基于 Cloudflare Tunnel 官方客户端（cloudflared 快速隧道）。
-///
-/// 每个开启外网访问的站点对应一个 cloudflared 子进程：
-///   cloudflared tunnel --url http://127.0.0.1:&lt;站点独立访问端口&gt; --no-autoupdate --protocol http2
-/// 从进程输出中解析 https://xxx.trycloudflare.com 地址返回给界面；
-/// 进程意外退出时按指数退避自动重连；不需要账号、域名、公网服务器或路由器设置。
+/// 内网穿透：基于 Cloudflare Tunnel 官方客户端（cloudflared），支持两种通道：
+/// 1. 快速隧道（默认）：cloudflared tunnel --url http://127.0.0.1:&lt;独立访问端口&gt; --no-autoupdate --protocol http2，
+///    从输出解析 https://xxx.trycloudflare.com 地址；不需要账号和域名，但受 Cloudflare 按 IP 限流、重启后地址变化。
+/// 2. 命名隧道（自有域名）：cloudflared tunnel run --no-autoupdate --protocol http2，Token 经环境变量 TUNNEL_TOKEN 传入，
+///    公网地址固定为 https://&lt;域名&gt;，不受快速隧道限流影响。
+/// 进程意外退出时按指数退避自动重连。
 /// </summary>
 public sealed partial class TunnelService : IDisposable
 {
@@ -54,6 +54,9 @@ public sealed partial class TunnelService : IDisposable
         public int Attempt { get; set; }
         public CancellationTokenSource? RetryCts { get; set; }
         public Task? RetryTask { get; set; }
+        public bool Named { get; set; }
+        public string Hostname { get; set; } = "";
+        public CancellationTokenSource? VerifyCts { get; set; }
     }
 
     private readonly PanelEngine _engine;
@@ -78,7 +81,77 @@ public sealed partial class TunnelService : IDisposable
 
     public TunnelStatus GetStatus(SiteDefinition site) => GetStatus(site.Id);
 
-    /// <summary>是否有本站在运行 / 重连中的隧道会话。</summary>
+    /// <summary>
+    /// 保存站点的自有域名配置（命名隧道）：校验并保存 Token（DPAPI 加密，按隧道 Id 去重可多站点复用）、
+    /// 校验并规范化域名，把站点切到命名隧道模式。只落盘配置，不启动隧道。
+    /// </summary>
+    public (bool Ok, string Message) SaveNamedConfig(SiteDefinition site, string? credentialId, string? token, string? hostname)
+    {
+        if (site is null) return (false, "站点不存在");
+        if (!TunnelTokens.TryNormalizeHostname(hostname, out var host, out var hostError))
+            return (false, hostError);
+
+        var creds = _engine.Config.TunnelCredentials;
+        TunnelCredential? cred = null;
+        if (!string.IsNullOrWhiteSpace(credentialId))
+            cred = creds.FirstOrDefault(c => string.Equals(c.Id, credentialId, StringComparison.OrdinalIgnoreCase));
+        if (cred is null)
+        {
+            if (!TunnelTokens.TryParse(token, out var info, out var tokenError))
+                return (false, tokenError);
+            cred = creds.FirstOrDefault(c => string.Equals(c.TunnelId, info.TunnelId, StringComparison.OrdinalIgnoreCase));
+            if (cred is null)
+            {
+                var id = Guid.NewGuid().ToString("N")[..8];
+                while (creds.Any(c => string.Equals(c.Id, id, StringComparison.OrdinalIgnoreCase)))
+                    id = Guid.NewGuid().ToString("N")[..8];
+                cred = new TunnelCredential { Id = id, Name = "Cloudflare 隧道" };
+                creds.Add(cred);
+            }
+            cred.AccountTag = info.AccountTag;
+            cred.TunnelId = info.TunnelId;
+            try { cred.TokenEnc = TunnelProtector.Protect(info.Token); }
+            catch (Exception ex)
+            {
+                PanelLog.Warn($"Failed to protect tunnel token: {ex.Message}");
+                return (false, "保存 Tunnel Token 失败，请重试");
+            }
+        }
+
+        site.TunnelCredentialId = cred.Id;
+        site.TunnelHostname = host;
+        site.TunnelMode = "named";
+        _engine.Save();
+        PanelLog.Info($"Configured named tunnel for site {site.Name}: {host} (tunnel {TunnelTokens.ShortId(cred.TunnelId)})");
+        return (true, "");
+    }
+
+    /// <summary>删除站点的自有域名配置并回到快速隧道；同时清理不再被任何站点引用的隧道凭据。</summary>
+    public void RemoveNamedConfig(SiteDefinition site)
+    {
+        if (site is null) return;
+        site.TunnelCredentialId = "";
+        site.TunnelHostname = "";
+        site.TunnelMode = "quick";
+        var used = _engine.Config.Sites
+            .Select(s => s.TunnelCredentialId)
+            .Where(id => !string.IsNullOrEmpty(id))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        _engine.Config.TunnelCredentials.RemoveAll(c => !used.Contains(c.Id));
+        _engine.Save();
+        PanelLog.Info($"Removed named tunnel config for site {site.Name}");
+    }
+
+    /// <summary>切换站点的外网通道："named"（自有域名）或 "quick"（临时地址）。</summary>
+    public void SetTunnelMode(SiteDefinition site, string mode)
+    {
+        if (site is null) return;
+        var named = string.Equals(mode, "named", StringComparison.OrdinalIgnoreCase) && site.HasNamedConfig;
+        site.TunnelMode = named ? "named" : "quick";
+        _engine.Save();
+    }
+
+    /// <summary>当前站点是否有正在运行 / 重连中的隧道会话。</summary>
     public bool HasSession(string siteId)
     {
         lock (_gate) return _sessions.ContainsKey(siteId);
@@ -379,6 +452,14 @@ public sealed partial class TunnelService : IDisposable
             return false;
         }
 
+        var named = site.UsesNamedTunnel;
+        if (named && !TryResolveNamed(site, out _, out _, out var namedError))
+        {
+            if (rollbackOnFailure) RollbackFlag(site);
+            SetStatus(site.Id, TunnelState.Error, message: namedError);
+            return false;
+        }
+
         SetStatus(site.Id, TunnelState.Starting, message: "正在准备外网访问…");
 
         // 站点没在运行就先拉起来：外网访问的是「正在运行的站点」。
@@ -425,7 +506,7 @@ public sealed partial class TunnelService : IDisposable
 
         var session = new SiteSession { SiteId = site.Id };
         lock (_gate) _sessions[site.Id] = session;
-        SetStatus(site.Id, TunnelState.Starting, message: "正在获取外网地址…");
+        SetStatus(site.Id, TunnelState.Starting, message: named ? "正在连接 Cloudflare 隧道…" : "正在获取外网地址…");
 
         bool ok;
         try
@@ -448,6 +529,33 @@ public sealed partial class TunnelService : IDisposable
             ? session.LastError
             : "开启外网访问失败，请检查网络连接");
         return false;
+    }
+
+    /// <summary>解出命名隧道要用的 Token 与域名；失败时给出可读原因。</summary>
+    private bool TryResolveNamed(SiteDefinition site, out string token, out string hostname, out string error)
+    {
+        token = "";
+        hostname = "";
+        error = "";
+        var cred = _engine.Config.TunnelCredentials.FirstOrDefault(c =>
+            string.Equals(c.Id, site.TunnelCredentialId, StringComparison.OrdinalIgnoreCase));
+        if (cred is null)
+        {
+            error = "未找到已保存的隧道凭据，请重新配置自有域名";
+            return false;
+        }
+        token = TunnelProtector.Unprotect(cred.TokenEnc);
+        if (token.Length == 0)
+        {
+            error = "隧道 Token 无法解密，请重新配置自有域名";
+            return false;
+        }
+        if (!TunnelTokens.TryNormalizeHostname(site.TunnelHostname, out hostname, out var hostError))
+        {
+            error = hostError;
+            return false;
+        }
+        return true;
     }
 
     /// <summary>按需下载并安装 cloudflared 运行时；已安装则直接返回。</summary>
@@ -493,13 +601,42 @@ public sealed partial class TunnelService : IDisposable
                 return false;
             }
 
+            var named = site.UsesNamedTunnel;
+            var token = "";
+            var hostname = "";
+            if (named && !TryResolveNamed(site, out token, out hostname, out var namedError))
+            {
+                session.LastError = namedError;
+                return false;
+            }
+
+            session.Named = named;
+            session.Hostname = hostname;
             session.Url = "";
             session.LastError = "";
+            var expectedUrl = named ? "https://" + hostname : "";
             var key = LogKey(site);
             var proc = new ManagedProcess(key, $"Tunnel {site.Name}");
             proc.Output += line =>
             {
                 if (session.Stopping || !ReferenceEquals(session.Process, proc)) return;
+                if (named)
+                {
+                    // 命名隧道：cloudflared 与 Cloudflare 边缘注册成功即地址可用
+                    if (line.Contains("Registered tunnel connection", StringComparison.OrdinalIgnoreCase))
+                    {
+                        session.Url = expectedUrl;
+                        session.Attempt = 0;
+                        if (!session.Starting && !session.Stopping)
+                            SetStatus(site.Id, TunnelState.Running, expectedUrl, "");
+                        return;
+                    }
+                    var failure = DescribeFailure(line, named: true);
+                    if (failure is not null) { session.LastError = failure; return; }
+                    if (session.Url.Length == 0 && line.Contains("ERR", StringComparison.Ordinal))
+                        session.LastError = Shorten(line);
+                    return;
+                }
                 var url = ParseQuickTunnelUrl(line);
                 if (url is not null)
                 {
@@ -523,8 +660,13 @@ public sealed partial class TunnelService : IDisposable
             session.Process = proc;
             try { old?.Dispose(); } catch { /* 旧进程已退出 */ }
 
-            // 使用 http2 传输：国内网络对 UDP 7844（QUIC）干扰较多，TCP 443 的 http2 更稳
-            var args = $"tunnel --url http://127.0.0.1:{port} --no-autoupdate --protocol http2";
+            // 快速隧道使用 http2 传输：国内网络对 UDP 7844（QUIC）干扰较多，TCP 443 的 http2 更稳。
+            // 命名隧道的 Token 通过环境变量 TUNNEL_TOKEN 传入，不出现在命令行与日志里。
+            var args = named
+                ? "tunnel run --no-autoupdate --protocol http2"
+                : $"tunnel --url http://127.0.0.1:{port} --no-autoupdate --protocol http2";
+            var env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (named) env["TUNNEL_TOKEN"] = token;
             var started = await proc.StartAsync(new LaunchOptions
             {
                 Key = key,
@@ -532,7 +674,8 @@ public sealed partial class TunnelService : IDisposable
                 Executable = exe,
                 Arguments = args,
                 WorkingDirectory = Path.GetDirectoryName(exe) ?? "",
-                LogFile = _engine.Paths.LogFile(key)
+                LogFile = _engine.Paths.LogFile(key),
+                Environment = env
             }, ct).ConfigureAwait(false);
             if (!started)
             {
@@ -540,7 +683,7 @@ public sealed partial class TunnelService : IDisposable
                 return false;
             }
 
-            // 等待 cloudflared 输出快速隧道地址（通常 2–8 秒；网络差时需要更久）
+            // 等待就绪：快速隧道等输出公网地址（通常 2–8 秒），命名隧道等边缘连接注册
             var timeout = initial ? TimeSpan.FromSeconds(40) : TimeSpan.FromSeconds(30);
             var deadline = DateTime.UtcNow + timeout;
             while (DateTime.UtcNow < deadline)
@@ -552,6 +695,7 @@ public sealed partial class TunnelService : IDisposable
                     SetStatus(site.Id, TunnelState.Running, session.Url);
                     PanelLog.Info($"Tunnel ready for site {site.Name}: {session.Url}");
                     ready = true;
+                    if (named) StartPublicCheck(site, session, proc, expectedUrl);
                     return true;
                 }
                 if (!proc.IsAlive)
@@ -566,7 +710,7 @@ public sealed partial class TunnelService : IDisposable
 
             session.LastError = session.LastError.Length > 0
                 ? session.LastError
-                : "获取外网地址超时，请检查网络连接";
+                : named ? "连接 Cloudflare 隧道超时，请检查网络连接" : "获取外网地址超时，请检查网络连接";
             try { await proc.StopAsync(CancellationToken.None).ConfigureAwait(false); } catch { }
             return false;
         }
@@ -581,6 +725,68 @@ public sealed partial class TunnelService : IDisposable
         }
     }
 
+    /// <summary>命名隧道就绪后自检公网域名是否真的能访问（最多 3 次，等待 DNS 生效）。</summary>
+    private void StartPublicCheck(SiteDefinition site, SiteSession session, ManagedProcess proc, string url)
+    {
+        try { session.VerifyCts?.Cancel(); } catch { }
+        try { session.VerifyCts?.Dispose(); } catch { }
+        var cts = new CancellationTokenSource();
+        session.VerifyCts = cts;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                var ok = await ProbePublicAsync(url, cts.Token).ConfigureAwait(false);
+                if (cts.IsCancellationRequested || session.Stopping || !ReferenceEquals(session.Process, proc)) return;
+                var status = GetStatus(site.Id);
+                if (status.State != TunnelState.Running) return;
+                if (ok)
+                {
+                    if (status.Message.Length > 0) SetStatus(site.Id, TunnelState.Running, url, "");
+                }
+                else
+                {
+                    SetStatus(site.Id, TunnelState.Running, url,
+                        "公网地址暂时无法访问，请检查 Cloudflare 的 Public Hostname 与 Service 地址");
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch { /* 自检失败不影响隧道运行 */ }
+        });
+    }
+
+    private static async Task<bool> ProbePublicAsync(string url, CancellationToken ct)
+    {
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                using var handler = new SocketsHttpHandler
+                {
+                    AllowAutoRedirect = false,
+                    ConnectTimeout = TimeSpan.FromSeconds(5),
+                    PooledConnectionLifetime = TimeSpan.FromMinutes(1)
+                };
+                using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(6) };
+                using var response = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct)
+                    .ConfigureAwait(false);
+                var code = (int)response.StatusCode;
+                // 5xx 边缘错误（如 530 / 1033）说明域名还没配 Public Hostname 或隧道尚未接通
+                if (code is not (502 or 503 or 504 or 520 or 521 or 522 or 523 or 524 or 525 or 526 or 527 or 529 or 530))
+                    return true;
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch { /* DNS 还没生效 / 网络抖动，再试一次 */ }
+            if (attempt < 2)
+            {
+                try { await Task.Delay(TimeSpan.FromSeconds(5), ct).ConfigureAwait(false); }
+                catch (OperationCanceledException) { throw; }
+            }
+        }
+        return false;
+    }
+
     private void OnProcessChanged(SiteDefinition site, SiteSession session, ManagedProcess proc)
     {
         if (session.Stopping || session.Starting) return;
@@ -590,6 +796,7 @@ public sealed partial class TunnelService : IDisposable
 
         // 运行中的隧道意外断开（断网、休眠恢复、进程被杀）：清掉旧地址，自动重连
         session.Url = "";
+        try { session.VerifyCts?.Cancel(); } catch { }
         SetStatus(site.Id, TunnelState.Reconnecting, message: "正在重连…");
         ScheduleRetry(site, session);
     }
@@ -656,6 +863,7 @@ public sealed partial class TunnelService : IDisposable
     {
         session.Stopping = true;
         try { session.RetryCts?.Cancel(); } catch { /* 已释放 */ }
+        try { session.VerifyCts?.Cancel(); } catch { /* 已释放 */ }
         var proc = session.Process;
         session.Process = null;
         if (proc is not null)
@@ -665,7 +873,10 @@ public sealed partial class TunnelService : IDisposable
         }
         session.Url = "";
         session.Starting = false;
+        session.Hostname = "";
         try { session.RetryCts?.Dispose(); } catch { }
+        try { session.VerifyCts?.Dispose(); } catch { }
+        session.VerifyCts = null;
     }
 
     private void SetStatus(string siteId, TunnelState state, string url = "", string message = "",
@@ -683,8 +894,18 @@ public sealed partial class TunnelService : IDisposable
     /// 把 cloudflared 常见的失败输出翻成用户能看懂的一句话（英文界面由 L.T 字典翻译）。
     /// 例如 Cloudflare 对快速隧道申请限流时会输出「quick tunnel provisioning failed with status 429」。
     /// </summary>
-    private static string? DescribeFailure(string line)
+    private static string? DescribeFailure(string line, bool named = false)
     {
+        if (named)
+        {
+            if (line.Contains("Invalid tunnel secret", StringComparison.OrdinalIgnoreCase) ||
+                line.Contains("Unauthorized", StringComparison.OrdinalIgnoreCase) ||
+                line.Contains("invalid tunnel", StringComparison.OrdinalIgnoreCase) ||
+                line.Contains("failed to unmarshal", StringComparison.OrdinalIgnoreCase) ||
+                line.Contains("Error parsing token", StringComparison.OrdinalIgnoreCase) ||
+                line.Contains("tunnel credentials", StringComparison.OrdinalIgnoreCase))
+                return "Tunnel Token 无效或隧道已被删除，请重新配置自有域名";
+        }
         if (line.Contains("quick tunnel", StringComparison.OrdinalIgnoreCase) &&
             line.Contains("failed", StringComparison.OrdinalIgnoreCase))
         {

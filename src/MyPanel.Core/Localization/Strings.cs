@@ -1250,5 +1250,61 @@ public static class Strings
         ["申请公网地址失败，请检查网络连接后重试"] =
             "Failed to request a public address; check your network connection and try again",
         ["取消下载"] = "Cancel download",
+
+        // ---- 内网穿透：自有域名（Cloudflare 命名隧道）----
+        ["自有域名地址固定，面板重启后不变"] =
+            "Your own domain address is fixed and does not change after MyPanel restarts",
+        ["使用自有域名（地址固定，不受限流）"] =
+            "Use your own domain (fixed address, not rate-limited)",
+        ["改用临时地址"] = "Switch to temporary address",
+        ["改用自有域名"] = "Switch to your own domain",
+        ["管理自有域名"] = "Manage own domain",
+        ["配置自有域名"] = "Set up your own domain",
+        ["返回"] = "Back",
+        ["① 在 Cloudflare 创建隧道并复制 Tunnel Token"] =
+            "1. Create a tunnel in Cloudflare and copy the Tunnel Token",
+        ["② 在隧道的 Public Hostname 添加域名，Service 填上面的本地地址"] =
+            "2. Add a Public Hostname to the tunnel and set Service to the local address above",
+        ["打开 Cloudflare 控制台"] = "Open Cloudflare dashboard",
+        ["复制本地地址"] = "Copy local address",
+        ["公网域名"] = "Public domain",
+        ["保存并开启"] = "Save and enable",
+        ["删除配置"] = "Delete config",
+        ["需要把域名接入 Cloudflare（免费账号即可）；没有域名可继续使用临时地址"] =
+            "The domain must be added to Cloudflare (a free account is enough); without a domain you can keep using the temporary address",
+        ["已保存的隧道"] = "Saved tunnels",
+        ["粘贴新的 Tunnel Token"] = "Paste a new Tunnel Token",
+        ["Token 已识别"] = "Token recognized",
+        ["将使用"] = "Will use",
+        ["请粘贴 Cloudflare Tunnel Token"] = "Please paste the Cloudflare Tunnel Token",
+        ["Token 格式不正确，请复制完整的 Tunnel Token"] =
+            "Invalid token format; please copy the complete Tunnel Token",
+        ["Token 内容不完整，请重新复制完整的 Tunnel Token"] =
+            "Incomplete token; please copy the complete Tunnel Token again",
+        ["请填写公网域名，例如 demo.example.com"] =
+            "Please enter the public domain, e.g. demo.example.com",
+        ["域名不要带端口，例如 demo.example.com"] =
+            "Do not include a port in the domain, e.g. demo.example.com",
+        ["域名格式不正确，例如 demo.example.com"] =
+            "Invalid domain format, e.g. demo.example.com",
+        ["请填写自己的域名（不能使用 trycloudflare.com 临时地址）"] =
+            "Please enter your own domain (trycloudflare.com temporary addresses are not allowed)",
+        ["保存 Tunnel Token 失败，请重试"] = "Failed to save the Tunnel Token; please try again",
+        ["未找到已保存的隧道凭据，请重新配置自有域名"] =
+            "Saved tunnel credentials not found; please set up your own domain again",
+        ["隧道 Token 无法解密，请重新配置自有域名"] =
+            "The tunnel token could not be decrypted; please set up your own domain again",
+        ["Tunnel Token 无效或隧道已被删除，请重新配置自有域名"] =
+            "The Tunnel Token is invalid or the tunnel was deleted; please set up your own domain again",
+        ["正在连接 Cloudflare 隧道…"] = "Connecting to the Cloudflare tunnel…",
+        ["连接 Cloudflare 隧道超时，请检查网络连接"] =
+            "Timed out connecting to the Cloudflare tunnel; check your network connection",
+        ["公网地址暂时无法访问，请检查 Cloudflare 的 Public Hostname 与 Service 地址"] =
+            "The public address is not reachable yet; check the Public Hostname and Service URL in Cloudflare",
+        ["确定删除自有域名配置吗？删除后该站点将改用临时公网地址。"] =
+            "Delete the own-domain configuration? This site will use a temporary public address again.",
+        ["删除自有域名配置"] = "Delete own-domain configuration",
+        ["站点不存在"] = "The site does not exist",
+        ["Cloudflare 隧道"] = "Cloudflare tunnel",
     };
 }
