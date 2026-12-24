@@ -307,12 +307,15 @@ public sealed class MainViewModel : ObservableObject
         if (page == "Logs") Logs.RefreshSources();
     }
 
-    public void ReportError(Exception ex) => ReportError(ex.Message);
+    public void ReportError(Exception ex) =>
+        ReportError(string.IsNullOrEmpty(ex.Message) ? ex.GetType().Name : ex.Message);
 
     public void ReportError(string message)
     {
-        ErrorText = message;
-        PanelLog.Error("UI: " + L.En(message));
+        ErrorText = message ?? "";
+        // 空消息被用来清除状态栏错误（如 VS Code 检测成功），不能写成空 ERROR 日志
+        if (!string.IsNullOrEmpty(message))
+            PanelLog.Error("UI: " + L.En(message));
     }
 
     public async Task RefreshAsync()

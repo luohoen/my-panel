@@ -130,6 +130,7 @@ public sealed class TunnelViewModel : ObservableObject
 
     public Brush StatusBrush => _status.State switch
     {
+        TunnelState.Running when _status.Message.Length > 0 => UiPalette.Amber,
         TunnelState.Running => UiPalette.Green,
         TunnelState.Starting or TunnelState.Reconnecting => UiPalette.Amber,
         TunnelState.Error => UiPalette.Red,
@@ -138,11 +139,29 @@ public sealed class TunnelViewModel : ObservableObject
 
     public Brush StatusSoftBrush => _status.State switch
     {
+        TunnelState.Running when _status.Message.Length > 0 => UiPalette.AmberSoft,
         TunnelState.Running => UiPalette.GreenSoft,
         TunnelState.Starting or TunnelState.Reconnecting => UiPalette.AmberSoft,
         TunnelState.Error => UiPalette.RedSoft,
         _ => UiPalette.GraySoft
     };
+
+    /// <summary>蓝色标题栏上的状态圆点：用高亮色保证对比度。</summary>
+    public Brush HeroDotBrush => _status.State switch
+    {
+        TunnelState.Running when _status.Message.Length > 0 => UiPalette.AmberSoft,
+        TunnelState.Running => UiPalette.White,
+        TunnelState.Starting or TunnelState.Reconnecting => UiPalette.AmberSoft,
+        TunnelState.Error => Freeze("#FFB3A7"),
+        _ => Freeze("#C8D6E5")
+    };
+
+    private static Brush Freeze(string hex)
+    {
+        var brush = new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex));
+        brush.Freeze();
+        return brush;
+    }
 
     public string Url => _status.State == TunnelState.Running ? _status.Url : "";
     public bool HasUrl => Url.Length > 0;
@@ -183,7 +202,24 @@ public sealed class TunnelViewModel : ObservableObject
         ? L.T("自有域名地址固定，面板重启后不变")
         : L.T("临时公网地址，面板重启后会变化");
 
-    // ---- 主界面：模式入口 / 429 引导 / 地址标签 ----
+    // ---- 主界面：标题栏 / 模式入口 / 429 引导 / 地址标签 ----
+
+    public string HeroCaption => L.T("外网访问 · Cloudflare Tunnel");
+    public string QrCaption => L.T("手机扫码打开");
+    public string ChannelSectionTitle => L.T("外网通道");
+    public string QuickTabText => L.T("临时地址");
+    public string QuickTabHint => L.T("免账号 · 每次地址变化");
+    public string NamedTabText => L.T("自有域名");
+    public string NamedTabHint => L.T("固定地址 · 不受限流");
+    public string ConfigSubtitle => L.T("接入 Cloudflare 隧道后，地址固定、不受快速隧道限流");
+    public string ServiceHint => L.T("在 Cloudflare 的 Public Hostname 里把 Service 设为上述本地地址");
+
+    public string ChannelTagText => _site.UsesNamedTunnel ? L.T("自有域名") : L.T("临时地址");
+    public bool IsQuickMode => !_site.UsesNamedTunnel;
+    public string LocalForwardText => _site.UsesNamedTunnel && _site.AccessPort > 0
+        ? L.T("转发至") + " http://127.0.0.1:" + _site.AccessPort
+        : "";
+    public bool ShowLocalForward => LocalForwardText.Length > 0;
 
     public bool HasNamedConfig => _site.HasNamedConfig;
     public bool IsNamedMode => _site.UsesNamedTunnel;
@@ -219,8 +255,8 @@ public sealed class TunnelViewModel : ObservableObject
     public bool ShowMain => !_configuring;
     public string ConfigTitle => L.T("配置自有域名");
     public string ConfigBackText => "← " + L.T("返回");
-    public string ConfigStep1 => L.T("① 在 Cloudflare 创建隧道并复制 Tunnel Token");
-    public string ConfigStep2 => L.T("② 在隧道的 Public Hostname 添加域名，Service 填上面的本地地址");
+    public string ConfigStep1 => L.T("在 Cloudflare 创建隧道并复制 Tunnel Token");
+    public string ConfigStep2 => L.T("在 Public Hostname 填域名，Service 填本地地址");
     public string OpenConsoleText => L.T("打开 Cloudflare 控制台");
     public string CopyLocalText => _localCopied ? L.T("已复制") : L.T("复制本地地址");
     public string TokenLabel => L.T("Tunnel Token");
@@ -264,6 +300,7 @@ public sealed class TunnelViewModel : ObservableObject
         {
             if (!Set(ref _tokenStatus, value)) return;
             OnPropertyChanged(nameof(HasTokenStatus));
+            OnPropertyChanged(nameof(TokenStatusIcon));
         }
     }
 
@@ -279,6 +316,7 @@ public sealed class TunnelViewModel : ObservableObject
 
     public bool HasTokenStatus => _tokenStatus.Length > 0;
     public Brush TokenStatusBrush => _tokenValid ? UiPalette.Green : UiPalette.Red;
+    public string TokenStatusIcon => !HasTokenStatus ? "" : _tokenValid ? "✓" : "✕";
 
     public string HostnameInput
     {
@@ -297,6 +335,7 @@ public sealed class TunnelViewModel : ObservableObject
         {
             if (!Set(ref _hostnameStatus, value)) return;
             OnPropertyChanged(nameof(HasHostnameStatus));
+            OnPropertyChanged(nameof(HostnameStatusIcon));
         }
     }
 
@@ -312,6 +351,7 @@ public sealed class TunnelViewModel : ObservableObject
 
     public bool HasHostnameStatus => _hostnameStatus.Length > 0;
     public Brush HostnameStatusBrush => _hostnameValid ? UiPalette.Green : UiPalette.Red;
+    public string HostnameStatusIcon => !HasHostnameStatus ? "" : _hostnameValid ? "✓" : "✕";
 
     public string LocalAddress
     {
@@ -351,6 +391,7 @@ public sealed class TunnelViewModel : ObservableObject
         OnPropertyChanged(nameof(StatusDetail));
         OnPropertyChanged(nameof(StatusBrush));
         OnPropertyChanged(nameof(StatusSoftBrush));
+        OnPropertyChanged(nameof(HeroDotBrush));
         OnPropertyChanged(nameof(Url));
         OnPropertyChanged(nameof(HasUrl));
         OnPropertyChanged(nameof(Progress));
@@ -366,6 +407,10 @@ public sealed class TunnelViewModel : ObservableObject
         OnPropertyChanged(nameof(Show429Hint));
         OnPropertyChanged(nameof(UrlTagText));
         OnPropertyChanged(nameof(ShowUrlTag));
+        OnPropertyChanged(nameof(ChannelTagText));
+        OnPropertyChanged(nameof(IsQuickMode));
+        OnPropertyChanged(nameof(LocalForwardText));
+        OnPropertyChanged(nameof(ShowLocalForward));
         OnPropertyChanged(nameof(IsEditingNamed));
     }
 
@@ -549,7 +594,7 @@ public sealed class TunnelViewModel : ObservableObject
                 await _engine.Tunnel.EnableAsync(_site).ConfigureAwait(true);
             var status = _engine.Tunnel.GetStatus(_site);
             if (status.State == TunnelState.Error)
-                SetError(status.Message.Length > 0 ? L.T(status.Message) : L.T("开启外网访问失败，请检查网络连接"));
+                SetError(status.Message.Length == 0 ? L.T("开启外网访问失败，请检查网络连接") : "");
         }
         catch (OperationCanceledException)
         {
@@ -593,7 +638,7 @@ public sealed class TunnelViewModel : ObservableObject
             }
             var status = _engine.Tunnel.GetStatus(_site);
             if (status.State == TunnelState.Error)
-                SetError(status.Message.Length > 0 ? L.T(status.Message) : L.T("开启外网访问失败，请检查网络连接"));
+                SetError(status.Message.Length == 0 ? L.T("开启外网访问失败，请检查网络连接") : "");
         }
         catch (OperationCanceledException) { }
         catch (Exception ex) { SetConfigError(L.T(ex.Message)); }
@@ -628,7 +673,7 @@ public sealed class TunnelViewModel : ObservableObject
             }
             var status = _engine.Tunnel.GetStatus(_site);
             if (status.State == TunnelState.Error)
-                SetError(status.Message.Length > 0 ? L.T(status.Message) : L.T("开启外网访问失败，请检查网络连接"));
+                SetError(status.Message.Length == 0 ? L.T("开启外网访问失败，请检查网络连接") : "");
         }
         catch (OperationCanceledException) { }
         catch (Exception ex) { SetError(L.T(ex.Message)); }
@@ -664,9 +709,10 @@ public sealed class TunnelViewModel : ObservableObject
                 if (!ok)
                 {
                     var status = _engine.Tunnel.GetStatus(_site);
-                    SetError(status.Message.Length > 0
-                        ? L.T(status.Message)
-                        : L.T("开启外网访问失败，请检查网络连接"));
+                    // 引擎已把失败原因写进状态卡，不再重复显示一份红字
+                    SetError(status.Message.Length == 0
+                        ? L.T("开启外网访问失败，请检查网络连接")
+                        : "");
                 }
             }
         }

@@ -902,7 +902,9 @@ public sealed partial class TunnelService : IDisposable
                 line.Contains("Unauthorized", StringComparison.OrdinalIgnoreCase) ||
                 line.Contains("invalid tunnel", StringComparison.OrdinalIgnoreCase) ||
                 line.Contains("failed to unmarshal", StringComparison.OrdinalIgnoreCase) ||
-                line.Contains("Error parsing token", StringComparison.OrdinalIgnoreCase) ||
+                line.Contains("parse token", StringComparison.OrdinalIgnoreCase) ||
+                line.Contains("invalid token", StringComparison.OrdinalIgnoreCase) ||
+                line.Contains("tunnel secret", StringComparison.OrdinalIgnoreCase) ||
                 line.Contains("tunnel credentials", StringComparison.OrdinalIgnoreCase))
                 return "Tunnel Token 无效或隧道已被删除，请重新配置自有域名";
         }
@@ -934,6 +936,7 @@ public sealed partial class TunnelService : IDisposable
             {
                 s.Stopping = true;
                 try { s.RetryCts?.Cancel(); } catch { }
+                try { s.VerifyCts?.Cancel(); } catch { }
                 try { s.Process?.Dispose(); } catch { }
             }
         }

@@ -196,6 +196,39 @@ rewrite ^/old/(.*)$ /new/$1 permanent;
                     shot = ShowDialog(dialogs, page, () =>
                         new Views.SiteEditWindow(draft, Engine!, true), window, 120, 60);
                 }
+                else if (page is "Tunnel" or "TunnelConfig" or "Tunnel429")
+                {
+                    // 外网访问窗口视觉回归：演示自有域名运行态、429 引导态与配置表单
+                    var demo = new MyPanel.Core.Models.SiteDefinition
+                    {
+                        Id = "capture-tunnel",
+                        Name = "德弘数据平台",
+                        Domains = "www.jxdh.com",
+                        Enabled = true,
+                        AccessPort = 20081,
+                        TunnelMode = page == "Tunnel429" ? "quick" : "named",
+                        TunnelHostname = page == "Tunnel429" ? "" : "demo.example.com",
+                        TunnelCredentialId = page == "Tunnel429" ? "" : "capture"
+                    };
+                    var status = page switch
+                    {
+                        "Tunnel" => new MyPanel.Core.Engine.TunnelStatus(
+                            MyPanel.Core.Engine.TunnelState.Running, "https://demo.example.com", ""),
+                        "Tunnel429" => new MyPanel.Core.Engine.TunnelStatus(
+                            MyPanel.Core.Engine.TunnelState.Error, "",
+                            "Cloudflare 暂时限制了快速隧道申请（429），请稍后再试"),
+                        _ => new MyPanel.Core.Engine.TunnelStatus()
+                    };
+                    SetDemoTunnelStatus(Engine!.Tunnel, demo.Id, status);
+                    shot = ShowDialog(dialogs, page, () => new Views.TunnelWindow(Engine!, demo), window, 120, 60);
+                    if (page == "TunnelConfig" && shot.DataContext is ViewModels.TunnelViewModel vm)
+                    {
+                        vm.OpenConfigCommand.Execute(null);
+                        vm.TokenInput = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(
+                            "{\"a\":\"acc1234567890\",\"t\":\"8f3c2a1b-1234-4abc-9def-0123456789ab\",\"s\":\"secret\"}"));
+                        vm.HostnameInput = "demo.example.com";
+                    }
+                }
                 else if (page == "About")
                 {
                     shot = ShowDialog(dialogs, page, () => new Views.AboutWindow(Engine!), window, 180, 120);
@@ -434,6 +467,16 @@ rewrite ^/old/(.*)$ /new/$1 permanent;
             }
         };
         timer.Start();
+    }
+
+    /// <summary>截图演示用：直接注入一个隧道状态快照，不经过真实 cloudflared 进程。</summary>
+    private static void SetDemoTunnelStatus(MyPanel.Core.Engine.TunnelService tunnel, string siteId,
+        MyPanel.Core.Engine.TunnelStatus status)
+    {
+        var field = typeof(MyPanel.Core.Engine.TunnelService).GetField("_status",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+        if (field?.GetValue(tunnel) is Dictionary<string, MyPanel.Core.Engine.TunnelStatus> map)
+            map[siteId] = status;
     }
 
     /// <summary>截图演示用：把版本最后一段 +1，构造一个同版本线内的「可更新」版本。</summary>

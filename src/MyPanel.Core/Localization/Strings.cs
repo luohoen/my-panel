@@ -1261,10 +1261,22 @@ public static class Strings
         ["管理自有域名"] = "Manage own domain",
         ["配置自有域名"] = "Set up your own domain",
         ["返回"] = "Back",
-        ["① 在 Cloudflare 创建隧道并复制 Tunnel Token"] =
-            "1. Create a tunnel in Cloudflare and copy the Tunnel Token",
-        ["② 在隧道的 Public Hostname 添加域名，Service 填上面的本地地址"] =
-            "2. Add a Public Hostname to the tunnel and set Service to the local address above",
+        ["在 Cloudflare 创建隧道并复制 Tunnel Token"] =
+            "Create a tunnel in Cloudflare and copy the Tunnel Token",
+        ["在 Public Hostname 填域名，Service 填本地地址"] =
+            "Enter your domain in Public Hostname and set Service to the local address",
+        ["外网访问 · Cloudflare Tunnel"] = "External access · Cloudflare Tunnel",
+        ["手机扫码打开"] = "Scan with your phone",
+        ["外网通道"] = "Channel",
+        ["临时地址"] = "Temporary address",
+        ["免账号 · 每次地址变化"] = "No account · address changes",
+        ["固定地址 · 不受限流"] = "Fixed address · no rate limit",
+        ["自有域名"] = "Own domain",
+        ["转发至"] = "Forwards to",
+        ["接入 Cloudflare 隧道后，地址固定、不受快速隧道限流"] =
+            "With your own Cloudflare tunnel, the address stays fixed and is not rate-limited",
+        ["在 Cloudflare 的 Public Hostname 里把 Service 设为上述本地地址"] =
+            "Set the Service URL of your Cloudflare Public Hostname to the local address above",
         ["打开 Cloudflare 控制台"] = "Open Cloudflare dashboard",
         ["复制本地地址"] = "Copy local address",
         ["公网域名"] = "Public domain",
