@@ -659,6 +659,8 @@ public static class RuntimePackageMigrator
             RuntimeKind.NodeJs => new[] { "node_modules" },
             // rustup-init 把 RUSTUP_HOME / CARGO_HOME 都指在当前版本目录里
             RuntimeKind.Rust => new[] { "rustup", "cargo" },
+            // VS Code 便携版把设置与插件放在安装目录的 data 里，更新到新版要一起带过去
+            RuntimeKind.VsCode => new[] { "data" },
             _ => []
         };
         if (dirs.Length == 0) return "";

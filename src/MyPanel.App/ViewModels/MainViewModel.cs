@@ -311,6 +311,7 @@ public sealed class MainViewModel : ObservableObject
             _ => Overview
         };
         if (page == "Logs") Logs.RefreshSources();
+        if (page == "Tools") Tools.RefreshSelectedLatest();
     }
 
     public void ReportError(Exception ex) =>

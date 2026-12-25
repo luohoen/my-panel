@@ -1336,6 +1336,8 @@ public static class Strings
             "Editors and agent tools get a desktop shortcut after installation, which is removed on uninstall; when the app updates itself, MyPanel detects and syncs the new version automatically.",
         ["（工具软件可直接更新到官方最新版本；再点按钮即可更新）"] =
             " (tools can update directly to the latest official version; click the button again to update)",
+        ["（工具软件可直接更新到官方最新版本）"] =
+            " (tools can update directly to the latest official version)",
         ["将安装官方最新版本并替换当前版本，桌面快捷方式会同步到新版本。\n"] =
             "The latest official version will be installed and replace the current one; the desktop shortcut will be updated.\n",
         ["桌面快捷方式已同步。"] = "desktop shortcut updated.",

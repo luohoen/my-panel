@@ -347,7 +347,11 @@ public sealed partial class RuntimeManager
             catch (Exception ex) { PanelLog.Warn($"Failed to remove desktop shortcut for {instance.DisplayName}: {ex.Message}"); }
         }
         // 关键：先记下这个版本写进过 PATH 的所有目录，再做删除
-        var ownedDirs = OwnedPathDirsOf(instance, _paths.RuntimeDir(kind, instance.Version));
+        var installInPanel = instance.InstallPath.StartsWith(
+            _paths.RuntimesDir.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase);
+        // 软件内自更新后版本号会变、目录名还是旧的安装目录，删除必须以真实 InstallPath 为准
+        var panelDir = installInPanel ? instance.InstallPath : _paths.RuntimeDir(kind, instance.Version);
+        var ownedDirs = OwnedPathDirsOf(instance, panelDir);
         bool wasDefault;
         lock (_instanceGate)
         {
@@ -357,11 +361,8 @@ public sealed partial class RuntimeManager
                 return new UninstallResult(false, "该版本已不在已安装列表中");
         }
 
-        var panelDir = _paths.RuntimeDir(kind, instance.Version);
-        var installInPanel = instance.InstallPath.StartsWith(
-            _paths.RuntimesDir.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase);
         string? deleteError = null;
-        if (!instance.Imported)
+        if (!instance.Imported && installInPanel)
         {
             // 安全约束：只允许删除面板数据目录内的运行时
             if (panelDir.StartsWith(_paths.RuntimesDir, StringComparison.OrdinalIgnoreCase) && Directory.Exists(panelDir))

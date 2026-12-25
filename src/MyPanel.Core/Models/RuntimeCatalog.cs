@@ -1314,17 +1314,17 @@ public static partial class RuntimeCatalog
         return null;
     }
 
-    /// <summary>Qoder：从官方更新日志读取版本号，安装包使用官方 latest 固定地址。</summary>
+    /// <summary>Qoder：从官方更新日志读取版本号，安装包使用官方 latest 固定地址（只提供最新版）。</summary>
     private static async Task<List<string>> FetchQoderStableAsync(HttpClient http, CancellationToken ct)
     {
         var html = await http.GetStringAsync("https://qoder.com/changelog", ct).ConfigureAwait(false);
-        var versions = Regex.Matches(html, @"Qoder\s+(\d+\.\d+\.\d+)")
+        // 下载地址固定为 latest 安装包，只返回最新版本，避免旧版本号配到最新安装包造成版本记录错乱
+        return Regex.Matches(html, @"Qoder\s+(\d+\.\d+\.\d+)")
             .Select(m => m.Groups[1].Value)
             .Distinct(StringComparer.Ordinal)
             .OrderBy(v => v, VersionDescending)
-            .Take(6)
+            .Take(1)
             .ToList();
-        return versions;
     }
 
     /// <summary>ZCode：从官方安装文档页解析 Windows x64 安装包版本与 CDN 直链。</summary>
@@ -1425,8 +1425,9 @@ public static partial class RuntimeCatalog
             "https://api.github.com/repos/openai/codex/releases/latest", ct).ConfigureAwait(false);
         using var doc = JsonDocument.Parse(json);
         var tag = doc.RootElement.TryGetProperty("tag_name", out var t) ? t.GetString() ?? "" : "";
-        var v = Regex.Replace(tag.TrimStart('v', 'V'), @"^rust-", "", RegexOptions.IgnoreCase);
-        return Regex.IsMatch(v, @"^\d+\.\d+\.\d+$") ? [v] : [];
+        // tag 形如 rust-v0.180.0：先剥掉 rust- 前缀，再剥掉 v，否则会留下前导 v 导致匹配失败
+        var m = Regex.Match(tag, @"^(?:rust-)?v?(\d+\.\d+\.\d+)$", RegexOptions.IgnoreCase);
+        return m.Success ? [m.Groups[1].Value] : [];
     }
 
     /// <summary>Cursor：官方下载接口返回稳定版版本号与带 commit 的安装包地址。</summary>
@@ -1542,6 +1543,7 @@ public static partial class RuntimeCatalog
             };
             return list.Count > 0 ? list : null;
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch (Exception ex)
         {
             Infrastructure.PanelLog.Warn($"Failed to fetch online version list for {d.Name}: {ex.Message}");

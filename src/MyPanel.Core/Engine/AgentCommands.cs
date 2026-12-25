@@ -65,12 +65,12 @@ public static class AgentCommands
             Params(("kind", "string", "运行时类型"), ("version", "string", "版本号"))),
         new("runtime_set_default", "把已安装的某个版本设为默认（同步用户与系统 PATH）", false,
             Params(("kind", "string", "运行时类型"), ("version", "string", "版本号"))),
-        new("runtime_update", "把某个运行时更新到同版本线的最新补丁版：自动迁移站点、删除旧版、同步包与扩展", false,
+        new("runtime_update", "把某个运行时更新到最新版本：语言/数据库/Web 服务器只做同版本线补丁，工具软件直接升到官方最新版；自动迁移站点、删除旧版、同步包与扩展", false,
             Params(("kind", "string", "运行时类型"), ("version", "string", "当前安装的版本号"))),
         new("runtime_remove", "卸载删除一个已安装的运行时版本（不可恢复），需 confirm=true", true,
             Params(("kind", "string", "运行时类型"), ("version", "string", "版本号"),
                    ("confirm", "boolean", "必须为 true 才会真正删除"))),
-        new("check_updates", "检查所有已安装运行时是否有同版本线内的更新", false, Params())
+        new("check_updates", "检查所有已安装运行时与工具是否有可用更新（工具软件按官方最新版判断）", false, Params())
     ];
 
     private static JsonObject Ok(string message, object? data = null)
@@ -305,8 +305,9 @@ public static class AgentCommands
         try
         {
             var info = await engine.Runtimes.CheckUpdateAsync(instance).ConfigureAwait(false);
+            var isTool = RuntimeCatalog.Get(kind).Category == RuntimeCategory.Tool;
             if (!info.HasUpdate)
-                return Ok($"{instance.DisplayName} 已是同版本线最新版");
+                return Ok(isTool ? $"{instance.DisplayName} 已是最新版本" : $"{instance.DisplayName} 已是同版本线最新版");
             var installed = await engine.UpdateRuntimeReplacingOldAsync(instance, info.LatestVersion!).ConfigureAwait(false);
             var msg = $"已更新到 {installed.DisplayName}，旧版本已删除";
             if (!string.IsNullOrWhiteSpace(engine.LastPackageSyncMessage))

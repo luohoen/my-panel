@@ -1,7 +1,7 @@
 {
-  "version": "2.3.1",
-  "url": "https://github.com/luohoen/my-panel/releases/download/v2.3.1/MyPanelSetup-2.3.1.exe",
-  "size": 66077901,
-  "sha256": "36a83508be42478bba904c9605212f08640b76c7c6162279b1b8092082164d6d",
+  "version": "2.3.2",
+  "url": "https://github.com/luohoen/my-panel/releases/download/v2.3.2/MyPanelSetup-2.3.2.exe",
+  "size": 66079949,
+  "sha256": "f90930a112dc9cb785c5021f2b4ea8f39dbfe1f04e25043252e0dcfad0400342",
   "parts": []
 }

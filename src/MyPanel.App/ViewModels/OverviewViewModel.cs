@@ -153,8 +153,11 @@ public sealed class OverviewViewModel : ObservableObject
             var key = RuntimeUpdatePlanner.KeyOf(app.Kind, app.Version);
             if (updates.TryGetValue(key, out var latest))
             {
+                var isTool = RuntimeCatalog.Get(app.Kind).Category == RuntimeCategory.Tool;
                 app.UpdateBadge = L.T("可更新");
-                app.UpdateTip = L.T($"可更新到 {latest}（只做 {RuntimeVersionRules.CompatibilityLine(app.Version)} 版本线内的补丁更新，不会跨大版本）");
+                app.UpdateTip = isTool
+                    ? L.T($"可更新到 {latest}") + L.T("（工具软件可直接更新到官方最新版本）")
+                    : L.T($"可更新到 {latest}（只做 {RuntimeVersionRules.CompatibilityLine(app.Version)} 版本线内的补丁更新，不会跨大版本）");
             }
             else
             {

@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Windows;
 using System.Windows.Data;
 using MyPanel.Core.Engine;
+using MyPanel.Core.Infrastructure;
 using MyPanel.Core.Models;
 using MyPanel.Localization;
 
@@ -114,6 +115,18 @@ public sealed class RuntimesViewModel : ObservableObject
     private string _progressMessage = "准备就绪";
     private string _itemsSignature = "";
     private bool _busy;
+    private CancellationTokenSource? _toolRefreshCts;
+
+    /// <summary>基础工具展示顺序：Git 永远排第一位，其次 Cloudflare Tunnel、DBX。</summary>
+    private static int ToolSortRank(RuntimeDescriptor descriptor) => descriptor.ToolGroup == ToolGroup.Basic
+        ? descriptor.Kind switch
+        {
+            RuntimeKind.Git => 0,
+            RuntimeKind.Cloudflared => 1,
+            RuntimeKind.Dbx => 2,
+            _ => 9
+        }
+        : 0;
 
     public RuntimesViewModel(PanelEngine engine, Action<string> error, bool toolsOnly = false)
     {
@@ -128,6 +141,8 @@ public sealed class RuntimesViewModel : ObservableObject
             .OrderBy(x => toolsOnly
                 ? (int)x.descriptor.ToolGroup
                 : (int)x.descriptor.Category)
+            // 基础工具固定按「Git → Cloudflare Tunnel → DBX」展示，其余工具保持目录登记顺序
+            .ThenBy(x => toolsOnly ? ToolSortRank(x.descriptor) : 0)
             .ThenBy(x => x.index)
             .Select(x => x.descriptor);
         foreach (var descriptor in ordered)
@@ -178,7 +193,7 @@ public sealed class RuntimesViewModel : ObservableObject
             Busy = false;
         }, ex => { Busy = false; _error(ex.Message); });
 
-        InstallCommand = new RelayCommand(EnqueueDownload);
+        InstallCommand = new AsyncCommand(EnqueueToolDownloadAsync, ex => _error(ex.Message));
 
         PauseDownloadCommand = new RelayCommand(p =>
         {
@@ -311,6 +326,13 @@ public sealed class RuntimesViewModel : ObservableObject
 
     public bool IsToolsPage => _toolsOnly;
 
+    /// <summary>进入工具软件页时刷新当前选中工具的最新版本列表（缓存 10 分钟内不重复联网）。</summary>
+    public void RefreshSelectedLatest()
+    {
+        if (!_toolsOnly || Selected is null) return;
+        _ = RefreshToolLatestAsync(Selected.Kind);
+    }
+
     /// <summary>左栏标题：运行环境页为「全部运行时」，工具软件页为「工具软件」。</summary>
     public string ListTitle => L.T(_toolsOnly ? "工具软件" : "全部运行时");
 
@@ -344,7 +366,45 @@ public sealed class RuntimesViewModel : ObservableObject
             OnPropertyChanged(nameof(IsPhp));
             OnPropertyChanged(nameof(LaunchButtonText));
             Refresh();
+            // 工具软件不绑定版本线：选中工具时静默拉取一次官方最新版本列表，避免旧缓存挡住最新版
+            if (_toolsOnly && value.Descriptor.Category == RuntimeCategory.Tool)
+                _ = RefreshToolLatestAsync(value.Kind);
         }
+    }
+
+    /// <summary>
+    /// 工具软件永远以官方最新版为准：缓存超过 10 分钟（或从未获取）时，选中后自动在线刷新版本列表。
+    /// 只刷新当前选中的工具，且用户手动改过版本号时不覆盖输入；失败时保留原列表。
+    /// </summary>
+    private async Task RefreshToolLatestAsync(RuntimeKind kind)
+    {
+        try
+        {
+            var at = _engine.Config.CachedVersionsAt(kind);
+            if (at is { } time && DateTime.Now - time < TimeSpan.FromMinutes(10)) return;
+
+            _toolRefreshCts?.Cancel();
+            var cts = new CancellationTokenSource();
+            _toolRefreshCts = cts;
+            var online = await RuntimeCatalog.TryFetchVersionsAsync(kind, cts.Token);
+            if (cts.IsCancellationRequested || online is not { Count: > 0 }) return;
+            if (Selected?.Kind != kind) return;
+
+            var previous = VersionsByKind[kind];
+            var previousTop = previous.FirstOrDefault();
+            var current = VersionText;
+            VersionsByKind[kind] = new ObservableCollection<string>(online);
+            Versions.ReplaceWith(online);
+            // 只有用户还停在旧的默认最新版（或输入为空）时才自动切到新的最新版
+            if (string.IsNullOrWhiteSpace(current) ||
+                string.Equals(current.Trim(), previousTop, StringComparison.OrdinalIgnoreCase))
+                VersionText = online[0];
+            _engine.Config.SetCachedVersions(kind, online);
+            _engine.Save();
+            OnPropertyChanged(nameof(VersionCacheText));
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { PanelLog.Warn($"Auto refresh tool versions failed for {kind}: {ex.Message}"); }
     }
 
     public string VersionText { get => _versionText; set => Set(ref _versionText, value); }
@@ -401,7 +461,7 @@ public sealed class RuntimesViewModel : ObservableObject
                              _engine.Runtimes.Resolve(Selected.Kind) is not null;
 
     public AsyncCommand FetchVersionsCommand { get; }
-    public RelayCommand InstallCommand { get; }
+    public AsyncCommand InstallCommand { get; }
     public RelayCommand PauseDownloadCommand { get; }
     public RelayCommand ResumeDownloadCommand { get; }
     public RelayCommand CancelDownloadCommand { get; }
@@ -484,6 +544,33 @@ public sealed class RuntimesViewModel : ObservableObject
         OnPropertyChanged(nameof(HasDownloads));
         OnPropertyChanged(nameof(HasFinishedDownloads));
         OnPropertyChanged(nameof(DownloadSummary));
+    }
+
+    /// <summary>工具软件页点「下载安装」前先在线确认一次最新版，避免旧缓存导致装到旧版或解析不到地址。</summary>
+    private async Task EnqueueToolDownloadAsync()
+    {
+        if (Selected is null || string.IsNullOrWhiteSpace(VersionText)) return;
+        if (_toolsOnly && string.IsNullOrWhiteSpace(CustomUrl))
+        {
+            var kind = Selected.Kind;
+            var online = await RuntimeCatalog.TryFetchVersionsAsync(kind);
+            if (Selected?.Kind != kind) return;
+            if (online is { Count: > 0 })
+            {
+                var previousTop = Versions.FirstOrDefault();
+                var current = VersionText.Trim();
+                VersionsByKind[kind] = new ObservableCollection<string>(online);
+                Versions.ReplaceWith(online);
+                // 用户没手动改过版本号（还是旧缓存的默认最新版）时，自动改用刚拉到的官方最新版
+                if (string.IsNullOrWhiteSpace(current) ||
+                    string.Equals(current, previousTop, StringComparison.OrdinalIgnoreCase))
+                    VersionText = online[0];
+                _engine.Config.SetCachedVersions(kind, online);
+                _engine.Save();
+                OnPropertyChanged(nameof(VersionCacheText));
+            }
+        }
+        EnqueueDownload();
     }
 
     private void EnqueueDownload()
