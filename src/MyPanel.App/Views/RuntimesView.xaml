@@ -12,7 +12,7 @@
             <DockPanel>
                 <Border DockPanel.Dock="Top" Padding="20,16,20,12">
                     <StackPanel>
-                        <TextBlock Text="{loc:Loc '全部运行时'}" Style="{StaticResource SectionTitle}" />
+                        <TextBlock Text="{Binding ListTitle}" Style="{StaticResource SectionTitle}" />
                         <TextBlock Text="{Binding CatalogSummary}" Style="{StaticResource Muted}" Margin="0,5,0,0" />
                     </StackPanel>
                 </Border>
@@ -140,7 +140,13 @@
 
                         <TextBlock Text="{loc:Loc '该工具是桌面程序：下载解压后即可使用，安装完成会自动启动，数据目录保存在面板数据卷内。'}"
                                    Style="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,12,0,0"
-                                   Visibility="{Binding IsDesktopApp, Converter={StaticResource BoolVisible}}" />
+                                   Visibility="{Binding ShowPortableDesktopHint, Converter={StaticResource BoolVisible}}" />
+                        <TextBlock Text="{loc:Loc '该工具使用官方安装程序安装：下载后会启动安装程序（多数会自动静默完成，必要时请在安装窗口完成安装），完成后自动创建桌面快捷方式。'}"
+                                   Style="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,12,0,0"
+                                   Visibility="{Binding IsInstaller, Converter={StaticResource BoolVisible}}" />
+                        <TextBlock Text="{loc:Loc '编辑器与 Agent 工具安装后会自动创建桌面快捷方式，卸载时一并删除；软件内更新后本面板会自动同步识别新版本。'}"
+                                   Style="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,12,0,0"
+                                   Visibility="{Binding ShowShortcutHint, Converter={StaticResource BoolVisible}}" />
 
                         <StackPanel Orientation="Horizontal" Margin="0,18,0,0">
                             <Button Style="{StaticResource SecondaryButton}" Content="{loc:Loc '导入本机目录'}"

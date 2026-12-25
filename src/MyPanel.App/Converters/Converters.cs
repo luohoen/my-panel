@@ -159,6 +159,7 @@ public sealed class CategoryBrushConverter : IValueConverter
         value is RuntimeCategory c ? c switch
         {
             RuntimeCategory.Language => Soft ? UiPalette.AccentSoft : UiPalette.Accent,
+            RuntimeCategory.WebServer => Soft ? UiPalette.OrangeSoft : UiPalette.Orange,
             RuntimeCategory.Database => Soft ? UiPalette.PurpleSoft : UiPalette.Purple,
             RuntimeCategory.Tool => Soft ? UiPalette.CyanSoft : UiPalette.Cyan,
             _ => Soft ? UiPalette.GraySoft : UiPalette.Gray

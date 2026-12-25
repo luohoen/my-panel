@@ -94,6 +94,23 @@ public static class RuntimeVersionRules
         }
         return best;
     }
+
+    /// <summary>
+    /// 不限制兼容线，直接找严格高于当前版本的最高版本。
+    /// 用于工具软件（编辑器 / Agent 工具）：它们不参与站点运行时兼容，可以在面板内直接升级到最新版。
+    /// </summary>
+    public static string? LatestNewer(string? installed, IEnumerable<string>? candidates)
+    {
+        if (candidates is null) return null;
+        string? best = null;
+        foreach (var candidate in candidates)
+        {
+            if (string.IsNullOrWhiteSpace(candidate)) continue;
+            if (Compare(candidate, installed) <= 0) continue;
+            if (best is null || Compare(candidate, best) > 0) best = candidate.Trim();
+        }
+        return best;
+    }
 }
 
 /// <summary>某个已安装版本的更新检查结果。</summary>
@@ -107,10 +124,17 @@ public sealed record RuntimeUpdateInfo(
 
     public string Key => RuntimeUpdatePlanner.KeyOf(Kind, InstalledVersion);
 
-    /// <summary>例如「8.4 线内可升级到 8.4.28」。</summary>
-    public string Summary => HasUpdate
-        ? $"{CompatibilityLine} 线内可升级到 {LatestVersion}"
-        : $"{CompatibilityLine} 线内已是最新";
+    /// <summary>例如「8.4 线内可升级到 8.4.28」；工具软件不限制版本线。</summary>
+    public string Summary
+    {
+        get
+        {
+            var isTool = RuntimeCatalog.Get(Kind).Category == RuntimeCategory.Tool;
+            if (HasUpdate)
+                return isTool ? $"可更新到 {LatestVersion}" : $"{CompatibilityLine} 线内可升级到 {LatestVersion}";
+            return isTool ? "已是最新版本" : $"{CompatibilityLine} 线内已是最新";
+        }
+    }
 }
 
 /// <summary>
@@ -133,10 +157,13 @@ public static class RuntimeUpdatePlanner
             try { candidates = versionsOf(instance.Kind) ?? []; }
             catch { candidates = []; }
 
+            var isTool = RuntimeCatalog.Get(instance.Kind).Category == RuntimeCategory.Tool;
             result.Add(new RuntimeUpdateInfo(
                 instance.Kind,
                 instance.Version,
-                RuntimeVersionRules.LatestCompatible(instance.Version, candidates),
+                isTool
+                    ? RuntimeVersionRules.LatestNewer(instance.Version, candidates)
+                    : RuntimeVersionRules.LatestCompatible(instance.Version, candidates),
                 RuntimeVersionRules.CompatibilityLine(instance.Version)));
         }
         return result;

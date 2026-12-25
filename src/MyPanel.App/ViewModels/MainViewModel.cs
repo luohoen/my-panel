@@ -22,6 +22,7 @@ public sealed class MainViewModel : ObservableObject
     public OverviewViewModel Overview { get; }
     public SitesViewModel Sites { get; }
     public RuntimesViewModel Runtimes { get; }
+    public RuntimesViewModel Tools { get; }
     public LogsViewModel Logs { get; }
     public SettingsViewModel Settings { get; }
 
@@ -48,6 +49,7 @@ public sealed class MainViewModel : ObservableObject
         "Overview" => L.T("总览"),
         "Sites" => L.T("网站"),
         "Runtimes" => L.T("运行环境"),
+        "Tools" => L.T("工具软件"),
         "Logs" => L.T("日志"),
         "Settings" => L.T("设置"),
         _ => "MyPanel"
@@ -61,6 +63,7 @@ public sealed class MainViewModel : ObservableObject
         "Overview" => L.T("本地开发环境一眼可见"),
         "Sites" => L.T("托管 PHP / Python / Node.js / Go / Java / 静态站点"),
         "Runtimes" => L.T("下载或导入运行时，随时切换版本"),
+        "Tools" => L.T("基础工具、包管理器、编辑器与 Agent 工具"),
         "Logs" => L.T("面板与进程输出"),
         "Settings" => L.T("端口、目录与启动行为"),
         _ => ""
@@ -159,6 +162,7 @@ public sealed class MainViewModel : ObservableObject
         Overview = new OverviewViewModel(engine, this);
         Sites = new SitesViewModel(engine, ReportError);
         Runtimes = new RuntimesViewModel(engine, ReportError);
+        Tools = new RuntimesViewModel(engine, ReportError, toolsOnly: true);
         Logs = new LogsViewModel(engine);
         Settings = new SettingsViewModel(engine, ReportError);
         ToggleRunCommand = new AsyncCommand(async () =>
@@ -198,6 +202,7 @@ public sealed class MainViewModel : ObservableObject
         Overview.RefreshLanguage();
         Sites.RefreshLanguage();
         Runtimes.RefreshLanguage();
+        Tools.RefreshLanguage();
         Logs.RefreshSources();
         Settings.RefreshLanguage();
         OnPropertyChanged(nameof(AppUpdateText));
@@ -300,6 +305,7 @@ public sealed class MainViewModel : ObservableObject
         {
             "Sites" => Sites,
             "Runtimes" => Runtimes,
+            "Tools" => Tools,
             "Logs" => Logs,
             "Settings" => Settings,
             _ => Overview
@@ -328,6 +334,7 @@ public sealed class MainViewModel : ObservableObject
             Overview.Refresh();
             Sites.Refresh();
             Runtimes.Refresh();
+            Tools.Refresh();
             Logs.Refresh();
             SyncRunState();
         }

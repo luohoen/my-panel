@@ -20,6 +20,9 @@ public sealed class PanelEngine
     /// <summary>每个后台服务当前实际在跑的运行时版本（切换默认版本后停服务要用对版本的 CLI）。</summary>
     private readonly Dictionary<ServiceKind, string> _serviceVersions = new();
 
+    /// <summary>上次同步「软件内自更新」版本的时间戳（避免每 2 秒轮询都去读所有工具 exe 的版本信息）。</summary>
+    private long _lastVersionSync;
+
     public PanelPaths Paths { get; }
     public PanelConfig Config { get; }
     public ConfigStore Store { get; }
@@ -150,6 +153,13 @@ public sealed class PanelEngine
 
     public async Task RefreshAsync(CancellationToken ct = default)
     {
+        // 编辑器 / Agent 工具可能在自己的软件里完成了更新：定期读取 exe 文件版本同步回面板
+        if (Environment.TickCount64 - _lastVersionSync >= 10000)
+        {
+            _lastVersionSync = Environment.TickCount64;
+            try { Runtimes.SyncInstalledVersions(); }
+            catch (Exception ex) { PanelLog.Warn($"Failed to sync tool versions: {ex.Message}"); }
+        }
         var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         lock (_gate)
         {
@@ -658,8 +668,9 @@ public sealed class PanelEngine
             foreach (var site in restart.Where(s => s.TunnelEnabled))
                 Tunnel.ResumeInBackground(site);
 
-            // 删除旧版本实例与目录；PATH 已由更新流程切到新版，这里只清旧目录残留
-            var removed = Runtimes.Remove(current);
+            // 删除旧版本实例与目录；PATH 已由更新流程切到新版，这里只清旧目录残留。
+            // 新版安装时已创建好桌面快捷方式，删旧版本时不能把快捷方式一起删掉。
+            var removed = Runtimes.Remove(current, removeShortcut: false);
             if (!removed.Ok) PanelLog.Warn($"Failed to fully remove old version {oldVersion} after update: {removed.Message}");
 
             // 更新前在跑的服务用新版本重新启动（启动失败只记日志，不把已完成的更新当失败）

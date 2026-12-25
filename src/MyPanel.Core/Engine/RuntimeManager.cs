@@ -336,9 +336,16 @@ public sealed partial class RuntimeManager
     /// 卸载删除：从配置移除、删除面板安装的运行时目录、清理用户与系统 PATH；
     /// 如果删的是默认版本，自动把剩余的最新版本设为默认并同步更新系统环境变量。
     /// </summary>
-    public UninstallResult Remove(RuntimeInstance instance)
+    public UninstallResult Remove(RuntimeInstance instance, bool removeShortcut = true)
     {
         var kind = instance.Kind;
+        // 编辑器 / Agent 工具卸载时连同桌面快捷方式一起删除（含安装器自己创建的）；
+        // 更新时新版已接管快捷方式，删旧版本要跳过这一步，否则会把指向同一 exe 的快捷方式删掉。
+        if (removeShortcut && RuntimeCatalog.Get(kind).CreateDesktopShortcut)
+        {
+            try { DesktopShortcuts.Remove(instance); }
+            catch (Exception ex) { PanelLog.Warn($"Failed to remove desktop shortcut for {instance.DisplayName}: {ex.Message}"); }
+        }
         // 关键：先记下这个版本写进过 PATH 的所有目录，再做删除
         var ownedDirs = OwnedPathDirsOf(instance, _paths.RuntimeDir(kind, instance.Version));
         bool wasDefault;
@@ -350,19 +357,21 @@ public sealed partial class RuntimeManager
                 return new UninstallResult(false, "该版本已不在已安装列表中");
         }
 
+        var panelDir = _paths.RuntimeDir(kind, instance.Version);
+        var installInPanel = instance.InstallPath.StartsWith(
+            _paths.RuntimesDir.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase);
         string? deleteError = null;
         if (!instance.Imported)
         {
-            var dir = _paths.RuntimeDir(kind, instance.Version);
             // 安全约束：只允许删除面板数据目录内的运行时
-            if (dir.StartsWith(_paths.RuntimesDir, StringComparison.OrdinalIgnoreCase) && Directory.Exists(dir))
+            if (panelDir.StartsWith(_paths.RuntimesDir, StringComparison.OrdinalIgnoreCase) && Directory.Exists(panelDir))
             {
                 // 刚停掉的进程 / 杀毒扫描可能短暂占用文件，重试几次再判定失败
                 for (var attempt = 1; attempt <= 3; attempt++)
                 {
                     try
                     {
-                        Directory.Delete(dir, recursive: true);
+                        Directory.Delete(panelDir, recursive: true);
                         deleteError = null;
                         break;
                     }
@@ -401,9 +410,11 @@ public sealed partial class RuntimeManager
         Changed?.Invoke();
         var message = instance.Imported
             ? $"已从面板移除 {instance.DisplayName}（本机目录保留）"
-            : deleteError is null
-                ? $"已卸载并删除 {instance.DisplayName} 的运行时目录"
-                : $"已卸载 {instance.DisplayName}，但目录删除失败（可能被进程占用）：{deleteError}";
+            : deleteError is not null
+                ? $"已卸载 {instance.DisplayName}，但目录删除失败（可能被进程占用）：{deleteError}"
+                : !installInPanel
+                    ? $"已卸载 {instance.DisplayName}（程序目录保留在 {instance.InstallPath}）"
+                    : $"已卸载并删除 {instance.DisplayName} 的运行时目录";
         return new UninstallResult(deleteError is null, message);
     }
 
@@ -414,8 +425,10 @@ public sealed partial class RuntimeManager
         var descriptor = RuntimeCatalog.Get(kind);
         var exeName = Path.GetFileName(descriptor.Executable.Replace('/', '\\'));
         var exe = Path.Combine(folder, descriptor.Executable.Replace('/', Path.DirectorySeparatorChar));
-        if (!File.Exists(exe)) exe = Fs.FindExecutable(folder, exeName)
-                                     ?? throw new FileNotFoundException($"目录中未找到 {exeName}", folder);
+        if (!File.Exists(exe))
+            exe = Fs.FindExecutable(folder, exeName)
+                  ?? FindDesktopExecutable([folder], descriptor, exeName)
+                  ?? throw new FileNotFoundException($"目录中未找到 {exeName}", folder);
 
         var root = RootPathFor(folder, exe);
         var instance = new RuntimeInstance
@@ -436,6 +449,11 @@ public sealed partial class RuntimeManager
         // 否则站点/服务用的是它，命令行却仍然找不到。
         SetDefaultVersion(instance);
         Changed?.Invoke();
+        if (descriptor.CreateDesktopShortcut)
+        {
+            try { DesktopShortcuts.Create(instance); }
+            catch (Exception ex) { PanelLog.Warn($"Failed to create desktop shortcut for {instance.DisplayName}: {ex.Message}"); }
+        }
         PanelLog.Info($"Imported runtime: {instance.DisplayName} <- {exe}");
         return instance;
     }
@@ -461,9 +479,9 @@ public sealed partial class RuntimeManager
         version = version.Trim();
         if (version.Length == 0) throw new ArgumentException("版本号不能为空", nameof(version));
 
-        // Composer / Maven / Tomcat 只是包管理器或容器，必须先有 PHP / Java 才能运行。
+        // Composer / Maven / Gradle / Tomcat 只是包管理器或容器，必须先有 PHP / Java 才能运行。
         // 提前拦住，避免装完发现命令行用不了还要用户自己去配。
-        if (kind is RuntimeKind.Composer or RuntimeKind.Maven or RuntimeKind.Tomcat)
+        if (kind is RuntimeKind.Composer or RuntimeKind.Maven or RuntimeKind.Tomcat or RuntimeKind.Gradle)
         {
             var required = kind == RuntimeKind.Composer ? RuntimeKind.Php : RuntimeKind.Java;
             if (Resolve(required)?.ExecutablePath is not { } requiredExe || !File.Exists(requiredExe))
@@ -500,8 +518,10 @@ public sealed partial class RuntimeManager
         var descriptor = RuntimeCatalog.Get(current.Kind);
         targetVersion = targetVersion.Trim();
 
-        // 兼容性是硬约束：跨大版本一律拒绝，由界面引导用户手动安装新版本
-        if (!RuntimeVersionRules.IsCompatible(current.Version, targetVersion))
+        // 兼容性是硬约束：运行时跨大版本一律拒绝，由界面引导用户手动安装新版本；
+        // 工具软件（编辑器 / Agent 工具）不绑定站点兼容性，允许在本程序内直接升到更新的版本。
+        var isTool = descriptor.Category == RuntimeCategory.Tool;
+        if (!isTool && !RuntimeVersionRules.IsCompatible(current.Version, targetVersion))
             throw new InvalidOperationException(
                 $"{descriptor.Name} 只能在 {RuntimeVersionRules.CompatibilityLine(current.Version)} 版本线内更新，"
                 + $"不能从 {current.Version} 跨到 {targetVersion}；如需更换大版本，请手动安装新版本。");
@@ -621,8 +641,10 @@ public sealed partial class RuntimeManager
             list = _cfg.CachedVersions(instance.Kind) ?? [];
             PanelLog.Warn($"{descriptor.Name} update check failed; using local cache");
         }
-        return new RuntimeUpdateInfo(instance.Kind, instance.Version,
-            RuntimeVersionRules.LatestCompatible(instance.Version, list), line);
+        var latest = descriptor.Category == RuntimeCategory.Tool
+            ? RuntimeVersionRules.LatestNewer(instance.Version, list)
+            : RuntimeVersionRules.LatestCompatible(instance.Version, list);
+        return new RuntimeUpdateInfo(instance.Kind, instance.Version, latest, line);
     }
 
     /// <summary>
@@ -668,21 +690,26 @@ public sealed partial class RuntimeManager
         var viaRustup = kind == RuntimeKind.Rust && archive == ArchiveKind.Exe;
         var viaSqlServer = kind == RuntimeKind.SqlServer && archive == ArchiveKind.Exe;
         var viaOracle = kind == RuntimeKind.Oracle;
-        var viaCloudflared = kind == RuntimeKind.Cloudflared && archive == ArchiveKind.Exe;
+        var viaInstaller = descriptor.InstallerExe && archive == ArchiveKind.Exe;
+        // 官方只发单个免安装 exe 的工具（Cloudflare Tunnel / Codex）：直接复制进版本目录
+        var viaSingleExe = archive == ArchiveKind.Exe && !descriptor.InstallerExe &&
+                           !viaRustup && !viaSqlServer && !viaOracle;
         progress.Report(new InstallProgress
         {
             Message = viaRustup ? $"准备安装 Rust {version} 工具链…"
                 : viaSqlServer ? "正在准备 SQL Server 安装介质…"
                 : viaOracle ? "正在解压 Oracle 安装包…"
-                : viaCloudflared ? "正在准备 Cloudflare Tunnel 客户端…"
+                : viaInstaller ? $"正在启动 {descriptor.Name} 安装程序…"
+                : viaSingleExe ? $"正在准备 {descriptor.Name} 客户端…"
                 : "解压中…",
-            Percent = viaRustup || viaSqlServer || viaOracle ? -1 : 94
+            Percent = viaRustup || viaSqlServer || viaOracle || viaInstaller ? -1 : 94
         });
         var tempExtract = Path.Combine(_paths.TempDir, $"{kind}-{PanelPaths.Sanitize(version)}-{Guid.NewGuid():N}");
         // 先完整解压到临时暂存目录、校验可执行文件存在，再整体替换目标目录：
         // 覆盖安装同一版本时，即使旧版本目录里有正在运行的进程，也不会把原目录改到一半。
         var staging = Path.Combine(_paths.TempDir, $"{kind}-{PanelPaths.Sanitize(version)}-stage-{Guid.NewGuid():N}");
         var targetDir = _paths.RuntimeDir(kind, version);
+        string? externalRoot = null;
         try
         {
             string exe;
@@ -703,13 +730,23 @@ public sealed partial class RuntimeManager
                 exe = await InstallOracleAsync(version, archivePath, targetDir, tempExtract, progress, ct)
                     .ConfigureAwait(false);
             }
-            else if (viaCloudflared)
+            else if (viaInstaller)
             {
-                // Cloudflare Tunnel 官方只发单个免安装 exe，直接放进版本目录即可
+                exe = await InstallDesktopInstallerAsync(descriptor, archivePath, targetDir, progress, ct)
+                    .ConfigureAwait(false);
+                // 安装器尊重 /DIR 时装进面板目录；否则装到安装器默认目录（如 %LOCALAPPDATA%\Programs）。
+                // 无论落在哪里都是面板下载并安装的，仍由面板接管更新，因此 Imported 保持 false。
+                if (!exe.StartsWith(targetDir.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase))
+                    externalRoot = RootPathFor(Path.GetDirectoryName(exe) ?? targetDir, exe);
+            }
+            else if (viaSingleExe)
+            {
+                // 官方只发单个免安装 exe，直接放进版本目录即可
                 Directory.CreateDirectory(targetDir);
-                var dest = Path.Combine(targetDir, "cloudflared.exe");
+                var exeName = Path.GetFileName(descriptor.Executable.Replace('/', '\\'));
+                var dest = Path.Combine(targetDir, exeName);
                 if (File.Exists(archivePath)) File.Copy(archivePath, dest, overwrite: true);
-                if (!File.Exists(dest)) throw new FileNotFoundException("cloudflared.exe 未下载成功", dest);
+                if (!File.Exists(dest)) throw new FileNotFoundException($"{exeName} 未下载成功", dest);
                 exe = dest;
             }
             else if (archive == ArchiveKind.Phar)
@@ -782,9 +819,9 @@ public sealed partial class RuntimeManager
                 }
                 catch (Exception ex) { PanelLog.Warn($"Failed to prepare php.ini: {ex.Message}"); }
             }
-            if (kind == RuntimeKind.Maven && Resolve(RuntimeKind.Java) is { } javaInstance)
+            if ((kind == RuntimeKind.Maven || kind == RuntimeKind.Gradle) && Resolve(RuntimeKind.Java) is { } javaInstance)
             {
-                // mvn.cmd 需要 JAVA_HOME；装 Maven 时自动指向面板当前默认 JDK
+                // mvn.cmd / gradle.bat 需要 JAVA_HOME；装 Maven / Gradle 时自动指向面板当前默认 JDK
                 var javaHome = RootOf(javaInstance);
                 if (UserEnvironmentPath.SetVariable("JAVA_HOME", javaHome))
                     PanelLog.Info($"Set JAVA_HOME = {javaHome}");
@@ -798,7 +835,7 @@ public sealed partial class RuntimeManager
                 var dataDir = ToolLauncher.DataDir(_paths, kind);
                 Directory.CreateDirectory(dataDir);
                 // VS Code 便携模式只认安装目录内的 data 文件夹（不走环境变量）
-                if (string.IsNullOrWhiteSpace(descriptor.ToolDataEnv))
+                if (externalRoot is null && string.IsNullOrWhiteSpace(descriptor.ToolDataEnv))
                     Directory.CreateDirectory(Path.Combine(targetDir, "data"));
                 progress.Report(new InstallProgress
                     { Message = $"已准备数据目录：{dataDir}", Percent = 98 });
@@ -808,7 +845,7 @@ public sealed partial class RuntimeManager
             {
                 Kind = kind,
                 Version = version,
-                InstallPath = targetDir,
+                InstallPath = externalRoot ?? targetDir,
                 ExecutablePath = exe,
                 Imported = false
             };
@@ -858,6 +895,13 @@ public sealed partial class RuntimeManager
                 }
                 if (instance.Kind == RuntimeKind.Java) SyncJavaHome(instance);
                 if (instance.Kind == RuntimeKind.Tomcat) SyncTomcatHome(instance);
+            }
+
+            // 编辑器 / Agent 工具安装完成后创建桌面快捷方式；失败只记警告，不影响安装结果
+            if (descriptor.CreateDesktopShortcut)
+            {
+                try { DesktopShortcuts.Create(instance); }
+                catch (Exception ex) { PanelLog.Warn($"Failed to create desktop shortcut for {instance.DisplayName}: {ex.Message}"); }
             }
 
             progress.Report(new InstallProgress { Message = $"{descriptor.Name} {version} 安装完成", Percent = 100 });
@@ -1498,6 +1542,210 @@ SQLCOLLATION="SQL_Latin1_General_CP1_CI_AS"
         var port = start;
         while (busy.Contains(port) || !PortProbe.IsFree(port)) port++;
         return port;
+    }
+
+    private enum InstallerKind { Unknown, Inno, Nsis }
+
+    /// <summary>
+    /// 编辑器 / Agent 工具的官方安装包（NSIS / Inno Setup）：
+    /// 尽量按静默参数安装到面板版本目录；识别不出类型就启动交互安装程序等用户完成。
+    /// 安装完成后在面板目录与常见安装目录里定位真实 exe，返回其路径。
+    /// </summary>
+    private async Task<string> InstallDesktopInstallerAsync(RuntimeDescriptor descriptor, string installerPath,
+        string targetDir, IProgress<InstallProgress> progress, CancellationToken ct)
+    {
+        if (!File.Exists(installerPath)) throw new FileNotFoundException("安装程序未下载成功", installerPath);
+        var exeName = Path.GetFileName(descriptor.Executable.Replace('/', '\\'));
+        Directory.CreateDirectory(Path.GetDirectoryName(targetDir)!);
+        var kind = DetectInstallerKind(installerPath);
+        progress.Report(new InstallProgress
+        {
+            Message = kind == InstallerKind.Unknown
+                ? $"正在启动 {descriptor.Name} 安装程序，请按提示完成安装…"
+                : $"正在静默安装 {descriptor.Name}…",
+            Percent = -1
+        });
+
+        var psi = new ProcessStartInfo(installerPath)
+        {
+            UseShellExecute = kind == InstallerKind.Unknown,
+            WorkingDirectory = Path.GetDirectoryName(installerPath) ?? targetDir,
+            CreateNoWindow = kind != InstallerKind.Unknown
+        };
+        if (kind == InstallerKind.Inno)
+        {
+            foreach (var arg in new[] { "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-",
+                                        "/MERGETASKS=!runcode", $"/DIR={targetDir}" })
+                psi.ArgumentList.Add(arg);
+        }
+        else if (kind == InstallerKind.Nsis)
+        {
+            psi.ArgumentList.Add("/S");
+            // NSIS 要求 /D= 必须是最后一个参数且不能加引号
+            psi.ArgumentList.Add($"/D={targetDir}");
+        }
+
+        using var process = Process.Start(psi) ?? throw new InvalidOperationException("无法启动安装程序");
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeoutCts.CancelAfter(TimeSpan.FromMinutes(20));
+        try
+        {
+            await process.WaitForExitAsync(timeoutCts.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            throw new TimeoutException($"{descriptor.Name} 安装程序超时未结束，请重试");
+        }
+
+        var roots = new List<string> { targetDir };
+        roots.AddRange(descriptor.ProbeDirectories);
+        var localPrograms = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs");
+        if (!string.IsNullOrWhiteSpace(localPrograms)) roots.Add(localPrograms);
+
+        // 安装器可能还有子进程在收尾，最多等 60 秒让 exe 落盘
+        var deadline = Environment.TickCount64 + 60000;
+        string? exe = null;
+        while (exe is null && Environment.TickCount64 < deadline)
+        {
+            ct.ThrowIfCancellationRequested();
+            exe = FindDesktopExecutable(roots, descriptor, exeName);
+            if (exe is not null) break;
+            await Task.Delay(1500, ct).ConfigureAwait(false);
+        }
+        if (exe is null)
+            throw new InvalidOperationException(
+                $"{descriptor.Name} 安装未完成或未找到 {exeName}，请重试并在安装窗口完成安装");
+        PanelLog.Info($"{descriptor.Name} installer finished: {exe}");
+        return exe;
+    }
+
+    /// <summary>通过安装包内嵌的特征字符串判断安装器类型（Inno Setup / NSIS）。</summary>
+    private static InstallerKind DetectInstallerKind(string path)
+    {
+        try
+        {
+            using var stream = File.OpenRead(path);
+            var length = (int)Math.Min(2 * 1024 * 1024, stream.Length);
+            var buffer = new byte[length];
+            var read = stream.Read(buffer, 0, length);
+            var text = Encoding.ASCII.GetString(buffer, 0, read);
+            if (text.Contains("Inno Setup", StringComparison.OrdinalIgnoreCase)) return InstallerKind.Inno;
+            if (text.Contains("Nullsoft", StringComparison.OrdinalIgnoreCase) ||
+                text.Contains("NSIS", StringComparison.Ordinal)) return InstallerKind.Nsis;
+        }
+        catch (Exception ex)
+        {
+            PanelLog.Warn($"Failed to detect installer type: {ex.Message}");
+        }
+        return InstallerKind.Unknown;
+    }
+
+    /// <summary>
+    /// 在若干候选目录里定位桌面工具的真实 exe：先精确匹配可执行文件名，
+    /// 再按工具显示名匹配（安装器可能把 exe 命名为带空格的产品名）。
+    /// </summary>
+    private static string? FindDesktopExecutable(IEnumerable<string> roots, RuntimeDescriptor descriptor, string exeName)
+    {
+        var dirs = roots
+            .Select(Environment.ExpandEnvironmentVariables)
+            .Where(d => !string.IsNullOrWhiteSpace(d) && Directory.Exists(d))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        foreach (var dir in dirs)
+            foreach (var candidate in EnumerateExeFiles(dir, 2))
+                if (string.Equals(Path.GetFileName(candidate), exeName, StringComparison.OrdinalIgnoreCase))
+                    return Path.GetFullPath(candidate);
+
+        var token = NormalizeToken(descriptor.Name);
+        if (token.Length == 0) return null;
+        foreach (var dir in dirs)
+            foreach (var candidate in EnumerateExeFiles(dir, 2))
+            {
+                var name = NormalizeToken(Path.GetFileNameWithoutExtension(candidate));
+                if (name.Length == 0) continue;
+                if (name.Contains("unins") || name.Contains("update") || name.Contains("setup") ||
+                    name.Contains("crash") || name.Contains("helper") || name.Contains("elevate") ||
+                    name.Contains("installer")) continue;
+                if (name == token || name.Contains(token) || token.Contains(name))
+                    return Path.GetFullPath(candidate);
+            }
+        return null;
+    }
+
+    private static IEnumerable<string> EnumerateExeFiles(string root, int depth)
+    {
+        var result = new List<string>();
+        void Walk(string dir, int remaining)
+        {
+            try
+            {
+                result.AddRange(Directory.EnumerateFiles(dir, "*.exe"));
+                if (remaining <= 1) return;
+                foreach (var sub in Directory.EnumerateDirectories(dir))
+                    Walk(sub, remaining - 1);
+            }
+            catch { /* 权限不足或目录被占用时跳过 */ }
+        }
+        Walk(root, depth);
+        return result;
+    }
+
+    private static string NormalizeToken(string? text) =>
+        new string((text ?? "").Where(char.IsLetterOrDigit).ToArray()).ToLowerInvariant();
+
+    /// <summary>
+    /// 同步「软件内自更新」后的真实版本：读取已安装可执行文件的文件版本，
+    /// 比面板记录更新时，同步更新版本号、默认版本与 PATH 记录，界面与更新检查立刻反映新版本。
+    /// 只处理编辑器 / Agent 工具，读取失败不影响其它逻辑。
+    /// </summary>
+    public int SyncInstalledVersions()
+    {
+        var updated = 0;
+        List<RuntimeInstance> snapshot;
+        lock (_instanceGate) snapshot = _cfg.Runtimes.ToList();
+        foreach (var instance in snapshot)
+        {
+            var descriptor = RuntimeCatalog.Get(instance.Kind);
+            if (!descriptor.CreateDesktopShortcut) continue;
+            if (string.IsNullOrWhiteSpace(instance.ExecutablePath) || !File.Exists(instance.ExecutablePath)) continue;
+            string? actual;
+            try
+            {
+                var info = FileVersionInfo.GetVersionInfo(instance.ExecutablePath);
+                actual = ExtractVersion(info.ProductVersion) ?? ExtractVersion(info.FileVersion);
+            }
+            catch (Exception ex)
+            {
+                PanelLog.Warn($"Failed to read version info for {instance.DisplayName}: {ex.Message}");
+                continue;
+            }
+            if (string.IsNullOrWhiteSpace(actual)) continue;
+            if (RuntimeVersionRules.Compare(actual, instance.Version) <= 0) continue;
+
+            var old = instance.Version;
+            lock (_instanceGate)
+            {
+                instance.Version = actual;
+                if (string.Equals(_cfg.ActiveVersion(instance.Kind), old, StringComparison.OrdinalIgnoreCase))
+                    _cfg.SetActiveVersion(instance.Kind, actual);
+                if (string.Equals(_cfg.PathVersion(instance.Kind), old, StringComparison.OrdinalIgnoreCase))
+                    _cfg.SetPathVersion(instance.Kind, actual);
+                _save();
+            }
+            updated++;
+            PanelLog.Info($"Detected in-app update: {descriptor.Name} {old} -> {actual}");
+        }
+        if (updated > 0) Changed?.Invoke();
+        return updated;
+    }
+
+    private static string? ExtractVersion(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        var match = VersionNumberRegex().Match(text);
+        return match.Success ? match.Value : null;
     }
 
     /// <summary>扫描 PATH 和常见安装目录，导入本机已有的运行时。</summary>

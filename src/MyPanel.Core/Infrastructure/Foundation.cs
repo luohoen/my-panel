@@ -326,6 +326,17 @@ public static class RuntimeNames
         RuntimeKind.SqlServer => "sqlserver",
         RuntimeKind.Oracle => "oracle",
         RuntimeKind.Cloudflared => "cloudflared",
+        RuntimeKind.Gradle => "gradle",
+        RuntimeKind.OpenIdea => "openidea",
+        RuntimeKind.OpenCode => "opencode",
+        RuntimeKind.WorkBuddy => "workbuddy",
+        RuntimeKind.Trae => "trae",
+        RuntimeKind.Qoder => "qoder",
+        RuntimeKind.Zcode => "zcode",
+        RuntimeKind.MiniMaxCode => "minimaxcode",
+        RuntimeKind.ClaudeCode => "claudecode",
+        RuntimeKind.Codex => "codex",
+        RuntimeKind.Cursor => "cursor",
         _ => kind.ToString().ToLowerInvariant()
     };
 }

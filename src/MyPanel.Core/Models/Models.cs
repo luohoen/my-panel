@@ -85,17 +85,69 @@ public enum RuntimeKind
     Oracle,
 
     /// <summary>Cloudflare Tunnel 官方客户端（内网穿透，一键把本地站点发布到公网）。</summary>
-    Cloudflared
+    Cloudflared,
+
+    /// <summary>Gradle（Java 构建工具，依赖已安装的 JDK）。</summary>
+    Gradle,
+
+    /// <summary>OpenIDEA（AI 代码编辑器，Windows 便携版）。</summary>
+    OpenIdea,
+
+    /// <summary>OpenCode 桌面端（AI 编程 Agent）。</summary>
+    OpenCode,
+
+    /// <summary>WorkBuddy 桌面端（AI Agent 工具）。</summary>
+    WorkBuddy,
+
+    /// <summary>TRAE IDE（AI 编程编辑器）。</summary>
+    Trae,
+
+    /// <summary>Qoder IDE（AI 编程编辑器）。</summary>
+    Qoder,
+
+    /// <summary>ZCode（AI 编程编辑器）。</summary>
+    Zcode,
+
+    /// <summary>MiniMax Code（AI Agent 工具）。</summary>
+    MiniMaxCode,
+
+    /// <summary>Claude Code（Anthropic 官方命令行 Agent）。</summary>
+    ClaudeCode,
+
+    /// <summary>Codex（OpenAI 官方命令行 Agent）。</summary>
+    Codex,
+
+    /// <summary>Cursor（AI 代码编辑器）。</summary>
+    Cursor
 }
 
-/// <summary>运行环境页的分组。</summary>
+/// <summary>工具软件页的分组。</summary>
+public enum ToolGroup
+{
+    /// <summary>基础工具：Git / Cloudflare Tunnel / DBX。</summary>
+    Basic,
+
+    /// <summary>包管理器：Composer / Maven / Gradle。</summary>
+    PackageManager,
+
+    /// <summary>编辑器：VS Code / OpenIDEA。</summary>
+    Editor,
+
+    /// <summary>Agent 工具：OpenCode / WorkBuddy / TRAE / Qoder / ZCode / MiniMax Code / Claude Code / Codex / Cursor。</summary>
+    Agent
+}
+
+/// <summary>运行环境页的分组（枚举顺序决定页面分组顺序：语言运行时 → Web 服务器 → 数据库）。</summary>
 public enum RuntimeCategory
 {
     Language,
-    Database,
 
     /// <summary>Web 服务器：Nginx / Apache / Caddy / Tomcat。</summary>
     WebServer,
+
+    Database,
+
+    /// <summary>工具软件（已独立到「工具软件」页，不再出现在运行环境页）。</summary>
     Tool
 }
 
@@ -168,6 +220,17 @@ public static class KindText
         RuntimeKind.SqlServer => "SQL Server",
         RuntimeKind.Oracle => "Oracle",
         RuntimeKind.Cloudflared => "Cloudflare Tunnel",
+        RuntimeKind.Gradle => "Gradle",
+        RuntimeKind.OpenIdea => "OpenIDEA",
+        RuntimeKind.OpenCode => "OpenCode",
+        RuntimeKind.WorkBuddy => "WorkBuddy",
+        RuntimeKind.Trae => "TRAE",
+        RuntimeKind.Qoder => "Qoder",
+        RuntimeKind.Zcode => "ZCode",
+        RuntimeKind.MiniMaxCode => "MiniMax Code",
+        RuntimeKind.ClaudeCode => "Claude Code",
+        RuntimeKind.Codex => "Codex",
+        RuntimeKind.Cursor => "Cursor",
         _ => kind.ToString()
     };
 
@@ -178,6 +241,15 @@ public static class KindText
         RuntimeCategory.WebServer => "Web 服务器",
         RuntimeCategory.Tool => "工具软件",
         _ => category.ToString()
+    };
+
+    public static string ToolGroupName(ToolGroup group) => group switch
+    {
+        ToolGroup.Basic => "基础工具",
+        ToolGroup.PackageManager => "包管理器",
+        ToolGroup.Editor => "编辑器",
+        ToolGroup.Agent => "Agent 工具",
+        _ => group.ToString()
     };
 
     public static string State(RunState state) => state switch

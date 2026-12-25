@@ -26,7 +26,9 @@ public sealed class InstalledApp : ObservableObject
     public string Name => KindText.Runtime(Kind);
     public string Version => Instance.Version;
     public string DisplayName => Instance.DisplayName;
-    public string CategoryName => L.T(KindText.Category(Descriptor.Category));
+    public string CategoryName => Descriptor.Category == RuntimeCategory.Tool
+        ? L.T(KindText.ToolGroupName(Descriptor.ToolGroup))
+        : L.T(KindText.Category(Descriptor.Category));
     public RuntimeCategory Category => Descriptor.Category;
     public string Description => L.T(Descriptor.Description);
     public string Glyph => GlyphOf(Kind);
@@ -142,6 +144,17 @@ public sealed class InstalledApp : ObservableObject
         RuntimeKind.SqlServer => "MS",
         RuntimeKind.Oracle => "Or",
         RuntimeKind.Cloudflared => "CF",
+        RuntimeKind.Gradle => "Gr",
+        RuntimeKind.OpenIdea => "OI",
+        RuntimeKind.OpenCode => "OC",
+        RuntimeKind.WorkBuddy => "WB",
+        RuntimeKind.Trae => "TR",
+        RuntimeKind.Qoder => "Qd",
+        RuntimeKind.Zcode => "Zc",
+        RuntimeKind.MiniMaxCode => "MM",
+        RuntimeKind.ClaudeCode => "Cl",
+        RuntimeKind.Codex => "Cx",
+        RuntimeKind.Cursor => "Cu",
         _ => "·"
     };
 }
@@ -274,6 +287,8 @@ public sealed class AppDetailViewModel : ObservableObject, IDisposable
     public string InstalledAtText => App.InstalledAtText;
     public bool IsImported => App.IsImported;
     public bool IsDesktopApp => App.IsDesktopApp;
+    /// <summary>工具软件（基础工具 / 包管理器 / 编辑器 / Agent 工具）不绑定版本线，可直接更新到官方最新版。</summary>
+    public bool IsTool => App.Category == RuntimeCategory.Tool;
     public bool IsPhp => App.IsPhp;
     public bool HasHomepage => App.HasHomepage;
 
@@ -391,8 +406,9 @@ public sealed class AppDetailViewModel : ObservableObject, IDisposable
                     SetUpdateProgress(-1, L.T("检查中…"));
                 }));
             LatestVersion = info.HasUpdate ? info.LatestVersion! : "";
-            UpdateStateText = L.T(info.Summary) +
-                L.T($"（只做 {info.CompatibilityLine} 版本线内的补丁更新，不会跨大版本；再点按钮即可更新）");
+            UpdateStateText = L.T(info.Summary) + (IsTool
+                ? L.T("（工具软件可直接更新到官方最新版本；再点按钮即可更新）")
+                : L.T($"（只做 {info.CompatibilityLine} 版本线内的补丁更新，不会跨大版本；再点按钮即可更新）"));
             SetStatus($"{DisplayName}：{UpdateStateText}");
         }
         catch (Exception ex)
@@ -417,8 +433,10 @@ public sealed class AppDetailViewModel : ObservableObject, IDisposable
             : "";
         var answer = MessageBox.Show(
             L.T($"将 {DisplayName} 更新到 {target}。\n\n")
-            + L.T($"只在 {line} 版本线内更新，不会跨大版本；更新完成后会删除旧版本 {App.Version}，")
-            + L.T("绑定旧版本的站点会自动切到新版本并重启，网站继续可用。\n")
+            + (IsTool
+                ? L.T("将安装官方最新版本并替换当前版本，桌面快捷方式会同步到新版本。\n")
+                : L.T($"只在 {line} 版本线内更新，不会跨大版本；更新完成后会删除旧版本 {App.Version}，")
+                  + L.T("绑定旧版本的站点会自动切到新版本并重启，网站继续可用。\n"))
             + packageTip
             + L.T("\n是否继续？"),
             L.T("更新应用"), MessageBoxButton.YesNo, MessageBoxImage.Question);
@@ -444,9 +462,11 @@ public sealed class AppDetailViewModel : ObservableObject, IDisposable
             SetStatus(UpdateStateText);
             _onChanged?.Invoke();
             MessageBox.Show(
-                L.T($"已更新到 {installed.DisplayName}。\n\n旧版本 {App.Version} 已删除，")
-                + L.T("原绑定旧版本的站点已自动切到新版本并重启。")
-                + packageResult,
+                IsTool
+                    ? L.T($"已更新到 {installed.DisplayName}。\n\n旧版本 {App.Version} 已删除，桌面快捷方式已同步。")
+                    : L.T($"已更新到 {installed.DisplayName}。\n\n旧版本 {App.Version} 已删除，")
+                      + L.T("原绑定旧版本的站点已自动切到新版本并重启。")
+                      + packageResult,
                 L.T("更新完成"), MessageBoxButton.OK, MessageBoxImage.Information);
             _close();
         }
@@ -537,7 +557,9 @@ public sealed class AppDetailViewModel : ObservableObject, IDisposable
     {
         if (IsImported)
         {
-            UpdateStateText = L.T("这是本机导入的版本，面板不接管它的安装目录，不提供自动更新；如需新版本请在「运行环境」里手动安装。");
+            UpdateStateText = IsTool
+                ? L.T("这是本机导入的版本，面板不接管它的安装目录，不提供自动更新；如需新版本请在「工具软件」里手动安装。")
+                : L.T("这是本机导入的版本，面板不接管它的安装目录，不提供自动更新；如需新版本请在「运行环境」里手动安装。");
             return;
         }
         try
@@ -551,8 +573,10 @@ public sealed class AppDetailViewModel : ObservableObject, IDisposable
             }
             else
             {
-                UpdateStateText = L.T($"当前 {App.Version} · {CompatibilityLineText} 版本线内暂未发现新补丁；")
-                                  + L.T("点「检查更新」拉取官方版本。");
+                UpdateStateText = IsTool
+                    ? L.T($"当前 {App.Version} · 暂未发现新版本；") + L.T("点「检查更新」拉取官方版本。")
+                    : L.T($"当前 {App.Version} · {CompatibilityLineText} 版本线内暂未发现新补丁；")
+                      + L.T("点「检查更新」拉取官方版本。");
             }
         }
         catch (Exception ex)
@@ -800,7 +824,9 @@ public sealed class AppDetailViewModel : ObservableObject, IDisposable
     {
         var extra = IsImported
             ? L.T("这是本机导入的目录，只会从面板移除登记，不会删除你的文件。")
-            : L.T("这会删除面板安装的运行时目录；若它是默认版本，剩余版本会自动接任并同步系统 PATH。");
+            : IsTool
+                ? L.T("这会从面板卸载该工具并删除桌面快捷方式；若程序装在系统默认位置，程序文件会保留。")
+                : L.T("这会删除面板安装的运行时目录；若它是默认版本，剩余版本会自动接任并同步系统 PATH。");
         var answer = MessageBox.Show(
             L.T($"确定要卸载 {DisplayName} 吗？\n\n{extra}"),
             L.T("卸载应用"), MessageBoxButton.YesNo, MessageBoxImage.Warning);

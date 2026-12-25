@@ -30,9 +30,10 @@ MyPanel 是一款面向 Windows 10 / 11 的本地开发环境面板，更是一�
 - **网站管理**：创建站点，设置域名、端口、根目录和 PHP 版本，运行状态随时可见；每个站点可单独设置 Nginx 伪静态（含常用程序预设与自定义规则），单独启动或停止，互不干扰。
 - **外网访问（内网穿透）**：每个站点行内都有「外网」按钮，点开即可一键开启 Cloudflare Tunnel 外网访问，无需注册账号、无需域名、无需改路由器；自动分配公网 HTTPS 地址，可一键复制、可扫码打开；也支持**自有域名（命名隧道）**：粘贴 Cloudflare Tunnel Token 与自己的域名即可得到固定不变的公网地址，不受快速隧道限流影响；停止站点、一键停止或退出时自动断开，重新启动站点后自动恢复，断线自动重连；只暴露该站点，不暴露数据库或其它本地服务。
 - **运行环境**：按需安装和切换多个版本的 PHP、Python、Node.js、Go、Java、Rust、.NET、Ruby 等语言，以及 Nginx / Apache / Caddy / Tomcat 等 Web 服务器，支持同时下载多个版本并指定默认版本。
-- **应用更新**：在「总览 → 已安装的应用」里点开某个应用，详情顶部右侧的「检查更新」按钮一个按钮完成检查、下载和安装（进度直接显示在按钮上）；只更新这个版本，且只做同一版本线内的小版本补丁升级，不会跨大版本，更新后删除旧版本、只留新版（绑定旧版的站点自动迁移并重启，网站不中断，已装扩展与包自动同步）。
+- **工具软件**：左侧导航独立的「工具软件」栏按基础工具（Git、Cloudflare Tunnel、DBX）、包管理器（Composer、Maven、Gradle）、编辑器（VS Code、OpenIDEA）、Agent 工具（OpenCode、WorkBuddy、TRAE、Qoder、ZCode、MiniMax Code、Claude Code、Codex、Cursor）四类管理；编辑器与 Agent 工具安装后自动创建桌面快捷方式，卸载时一并删除；既可在面板内更新，也可在软件内更新，面板会自动同步识别新版本。
+- **应用更新**：在「总览 → 已安装的应用」里点开某个应用，详情顶部右侧的「检查更新」按钮一个按钮完成检查、下载和安装（进度直接显示在按钮上）；只更新这个版本，且只做同一版本线内的小版本补丁升级，不会跨大版本（工具软件不受版本线限制，可直接更新到官方最新版），更新后删除旧版本、只留新版（绑定旧版的站点自动迁移并重启，网站不中断，已装扩展与包自动同步）。
 - **多版本站点**：不同网站可以绑定不同的 PHP / Python / Node.js / Go / Java 版本，各自独立运行，不会混用默认版本；多个站点用了相同域名时会自动分配独立访问端口，点「打开」直达对应站点。
-- **数据库与工具**：MySQL、MariaDB、PostgreSQL、SQL Server Express、Oracle AI Database Free、Redis、MongoDB 等可一键安装、启动和配置，所有数据库都能在应用详情里配置账号密码并自动同步；Visual Studio Code、DBX、Composer、Maven、Git 等工具开箱即用。
+- **数据库与工具**：MySQL、MariaDB、PostgreSQL、SQL Server Express、Oracle AI Database Free、Redis、MongoDB 等可一键安装、启动和配置，所有数据库都能在应用详情里配置账号密码并自动同步；Visual Studio Code、OpenIDEA、DBX、Composer、Maven、Gradle、Git 以及 OpenCode / WorkBuddy / TRAE / Qoder / ZCode / MiniMax Code / Claude Code / Codex / Cursor 等工具开箱即用。
 - **PHP 扩展**：在线查看扩展状态并安装所需扩展；从某个 PHP 版本的应用详情进入时会自动选中该版本，不会装错目录。
 - **配置与日志**：配置文件用记事本打开修改，运行日志集中查看。
 - **后台常驻**：关闭窗口后静默收进系统托盘，站点和服务继续运行，双击托盘图标即可恢复界面。

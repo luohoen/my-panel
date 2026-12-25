@@ -209,8 +209,9 @@ public partial class MainWindow : Window
             "1" => "Overview",
             "2" => "Sites",
             "3" => "Runtimes",
-            "4" => "Logs",
-            "5" => "Settings",
+            "4" => "Tools",
+            "5" => "Logs",
+            "6" => "Settings",
             _ => "Overview"
         };
         Vm?.NavigateCommand.Execute(page);

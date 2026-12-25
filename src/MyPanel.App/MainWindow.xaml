@@ -141,9 +141,11 @@
                                                 Click="MenuNavigate_Click" />
                                         <Button Style="{StaticResource MenuItemButton}" Content="{loc:Loc '运行环境'}" Tag="3"
                                                 Click="MenuNavigate_Click" />
-                                        <Button Style="{StaticResource MenuItemButton}" Content="{loc:Loc '日志'}" Tag="4"
+                                        <Button Style="{StaticResource MenuItemButton}" Content="{loc:Loc '工具软件'}" Tag="4"
                                                 Click="MenuNavigate_Click" />
-                                        <Button Style="{StaticResource MenuItemButton}" Content="{loc:Loc '设置'}" Tag="5"
+                                        <Button Style="{StaticResource MenuItemButton}" Content="{loc:Loc '日志'}" Tag="5"
+                                                Click="MenuNavigate_Click" />
+                                        <Button Style="{StaticResource MenuItemButton}" Content="{loc:Loc '设置'}" Tag="6"
                                                 Click="MenuNavigate_Click" />
                                         <Border Style="{StaticResource MenuSeparator}" />
                                         <Button Style="{StaticResource MenuItemButton}" Content="{loc:Loc '最小化'}"
@@ -285,6 +287,16 @@
                             <StackPanel Orientation="Horizontal">
                                 <Path Style="{StaticResource NavIcon}" Data="{StaticResource IconLayers}" />
                                 <TextBlock Text="{loc:Loc '运行环境'}" Margin="12,0,0,0" FontSize="13.5"
+                                           Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+                            </StackPanel>
+                        </Button>
+
+                        <Button Style="{StaticResource NavButton}" Command="{Binding NavigateCommand}" CommandParameter="Tools"
+                                Background="{Binding CurrentPage, Converter={StaticResource PageBg}, ConverterParameter=Tools}"
+                                Foreground="{Binding CurrentPage, Converter={StaticResource PageFg}, ConverterParameter=Tools}">
+                            <StackPanel Orientation="Horizontal">
+                                <Path Style="{StaticResource NavIcon}" Data="{StaticResource IconTools}" />
+                                <TextBlock Text="{loc:Loc '工具软件'}" Margin="12,0,0,0" FontSize="13.5"
                                            Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
                             </StackPanel>
                         </Button>

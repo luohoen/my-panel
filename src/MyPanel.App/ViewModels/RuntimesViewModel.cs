@@ -21,7 +21,11 @@ public sealed class RuntimeRow : ObservableObject
     public RuntimeKind Kind => Descriptor.Kind;
     public string Name => Descriptor.Name;
     public string Description => L.T(Descriptor.Description);
-    public string CategoryName => L.T(KindText.Category(Descriptor.Category));
+
+    /// <summary>分组头：运行环境按 语言运行时 / Web 服务器 / 数据库，工具软件页按 基础工具 / 包管理器 / 编辑器 / Agent 工具。</summary>
+    public string CategoryName => L.T(Descriptor.Category == RuntimeCategory.Tool
+        ? KindText.ToolGroupName(Descriptor.ToolGroup)
+        : KindText.Category(Descriptor.Category));
     public bool IsDesktopApp => Descriptor.DesktopApp;
     public string Glyph => Descriptor.Kind switch
     {
@@ -50,6 +54,17 @@ public sealed class RuntimeRow : ObservableObject
         RuntimeKind.SqlServer => "MS",
         RuntimeKind.Oracle => "Or",
         RuntimeKind.Cloudflared => "CF",
+        RuntimeKind.Gradle => "Gr",
+        RuntimeKind.OpenIdea => "OI",
+        RuntimeKind.OpenCode => "OC",
+        RuntimeKind.WorkBuddy => "WB",
+        RuntimeKind.Trae => "TR",
+        RuntimeKind.Qoder => "Qd",
+        RuntimeKind.Zcode => "Zc",
+        RuntimeKind.MiniMaxCode => "MM",
+        RuntimeKind.ClaudeCode => "Cl",
+        RuntimeKind.Codex => "Cx",
+        RuntimeKind.Cursor => "Cu",
         _ => "·"
     };
 
@@ -92,6 +107,7 @@ public sealed class RuntimesViewModel : ObservableObject
 {
     private readonly PanelEngine _engine;
     private readonly Action<string> _error;
+    private readonly bool _toolsOnly;
     private RuntimeRow? _selected;
     private string _versionText = "";
     private string _customUrl = "";
@@ -99,14 +115,19 @@ public sealed class RuntimesViewModel : ObservableObject
     private string _itemsSignature = "";
     private bool _busy;
 
-    public RuntimesViewModel(PanelEngine engine, Action<string> error)
+    public RuntimesViewModel(PanelEngine engine, Action<string> error, bool toolsOnly = false)
     {
         _engine = engine;
         _error = error;
-        // 按「语言运行时 → 数据库 → Web 服务器 → 工具软件」分组顺序放入，分组后不会出现同名分组重复
+        _toolsOnly = toolsOnly;
+        // 运行环境页按「语言运行时 → Web 服务器 → 数据库」分组；
+        // 工具软件页只放工具，并按「基础工具 → 包管理器 → 编辑器 → Agent 工具」分组。
         var ordered = RuntimeCatalog.All
+            .Where(descriptor => (descriptor.Category == RuntimeCategory.Tool) == toolsOnly)
             .Select((descriptor, index) => (descriptor, index))
-            .OrderBy(x => (int)x.descriptor.Category)
+            .OrderBy(x => toolsOnly
+                ? (int)x.descriptor.ToolGroup
+                : (int)x.descriptor.Category)
             .ThenBy(x => x.index)
             .Select(x => x.descriptor);
         foreach (var descriptor in ordered)
@@ -122,9 +143,12 @@ public sealed class RuntimesViewModel : ObservableObject
         }
         RowsView = CollectionViewSource.GetDefaultView(Rows);
         RowsView.GroupDescriptions?.Add(new PropertyGroupDescription(nameof(RuntimeRow.CategoryName)));
-        _selected = Rows.First();
-        Versions.ReplaceWith(VersionsByKind[_selected.Kind]);
-        _versionText = Versions.FirstOrDefault() ?? _selected.Descriptor.DefaultVersion;
+        _selected = Rows.FirstOrDefault();
+        if (_selected is not null)
+        {
+            Versions.ReplaceWith(VersionsByKind[_selected.Kind]);
+            _versionText = Versions.FirstOrDefault() ?? _selected.Descriptor.DefaultVersion;
+        }
 
         FetchVersionsCommand = new AsyncCommand(async () =>
         {
@@ -212,11 +236,20 @@ public sealed class RuntimesViewModel : ObservableObject
         RemoveCommand = new AsyncCommand(async p =>
         {
             if (p is not RuntimeInstanceItem item) return;
+            var isTool = RuntimeCatalog.Get(item.Instance.Kind).Category == RuntimeCategory.Tool;
+            var inPanel = item.Instance.InstallPath.StartsWith(
+                _engine.Paths.RuntimesDir.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase);
             var message = item.Instance.Imported
                 ? L.T($"从面板移除「{item.Instance.DisplayName}」？\n本机目录不会被删除。")
-                : L.T($"确定卸载并删除「{item.Instance.DisplayName}」吗？\n\n")
-                  + L.T($"将删除运行时目录 {item.Instance.InstallPath} 下的全部文件；")
-                  + L.T("如果它是默认版本，会自动把剩余版本设为默认并同步更新系统环境变量。");
+                : !inPanel
+                    ? L.T($"确定卸载 {item.Instance.DisplayName} 吗？\n\n")
+                      + L.T($"程序目录保留在 {item.Instance.InstallPath}，只从面板移除登记；")
+                      + (isTool ? L.T("桌面快捷方式会一并删除。\n") : "")
+                      + L.T("如果它是默认版本，会自动把剩余版本设为默认并同步更新系统环境变量。")
+                    : L.T($"确定卸载并删除「{item.Instance.DisplayName}」吗？\n\n")
+                      + L.T($"将删除运行时目录 {item.Instance.InstallPath} 下的全部文件；")
+                      + (isTool ? L.T("桌面快捷方式会一并删除。\n") : "")
+                      + L.T("如果它是默认版本，会自动把剩余版本设为默认并同步更新系统环境变量。");
             if (MessageBox.Show(message, L.T("卸载运行时"), MessageBoxButton.YesNo,
                     MessageBoxImage.Question) != MessageBoxResult.Yes) return;
             // 先停掉正在使用这个版本的站点 / 服务 / PHP-CGI，再删目录，避免文件被占用删不干净
@@ -276,11 +309,19 @@ public sealed class RuntimesViewModel : ObservableObject
     public ObservableCollection<string> Versions { get; } = [];
     private Dictionary<RuntimeKind, ObservableCollection<string>> VersionsByKind { get; } = [];
 
-    public string CatalogSummary =>
-        L.T($"{Rows.Count} 项 · 语言 {Rows.Count(r => r.Descriptor.Category == RuntimeCategory.Language)}") +
-        L.T($" / 数据库 {Rows.Count(r => r.Descriptor.Category == RuntimeCategory.Database)}") +
-        L.T($" / Web 服务器 {Rows.Count(r => r.Descriptor.Category == RuntimeCategory.WebServer)}") +
-        L.T($" / 工具软件 {Rows.Count(r => r.Descriptor.Category == RuntimeCategory.Tool)}");
+    public bool IsToolsPage => _toolsOnly;
+
+    /// <summary>左栏标题：运行环境页为「全部运行时」，工具软件页为「工具软件」。</summary>
+    public string ListTitle => L.T(_toolsOnly ? "工具软件" : "全部运行时");
+
+    public string CatalogSummary => _toolsOnly
+        ? L.T($"{Rows.Count} 项 · 基础工具 {Rows.Count(r => r.Descriptor.ToolGroup == ToolGroup.Basic)}") +
+          L.T($" / 包管理器 {Rows.Count(r => r.Descriptor.ToolGroup == ToolGroup.PackageManager)}") +
+          L.T($" / 编辑器 {Rows.Count(r => r.Descriptor.ToolGroup == ToolGroup.Editor)}") +
+          L.T($" / Agent 工具 {Rows.Count(r => r.Descriptor.ToolGroup == ToolGroup.Agent)}")
+        : L.T($"{Rows.Count} 项 · 语言 {Rows.Count(r => r.Descriptor.Category == RuntimeCategory.Language)}") +
+          L.T($" / Web 服务器 {Rows.Count(r => r.Descriptor.Category == RuntimeCategory.WebServer)}") +
+          L.T($" / 数据库 {Rows.Count(r => r.Descriptor.Category == RuntimeCategory.Database)}");
 
     public RuntimeRow? Selected
     {
@@ -296,6 +337,9 @@ public sealed class RuntimesViewModel : ObservableObject
             OnPropertyChanged(nameof(Description));
             OnPropertyChanged(nameof(Homepage));
             OnPropertyChanged(nameof(IsDesktopApp));
+            OnPropertyChanged(nameof(IsInstaller));
+            OnPropertyChanged(nameof(ShowPortableDesktopHint));
+            OnPropertyChanged(nameof(ShowShortcutHint));
             OnPropertyChanged(nameof(CanLaunch));
             OnPropertyChanged(nameof(IsPhp));
             OnPropertyChanged(nameof(LaunchButtonText));
@@ -346,6 +390,11 @@ public sealed class RuntimesViewModel : ObservableObject
     public string Description => L.T(Selected?.Descriptor.Description ?? "");
     public string Homepage => Selected?.Descriptor.Homepage ?? "";
     public bool IsDesktopApp => Selected?.Descriptor.DesktopApp ?? false;
+    public bool IsInstaller => Selected?.Descriptor.InstallerExe ?? false;
+    /// <summary>便携解压型桌面工具的提示（安装器型单独显示安装提示）。</summary>
+    public bool ShowPortableDesktopHint => IsDesktopApp && !IsInstaller;
+    /// <summary>编辑器 / Agent 工具安装后会创建桌面快捷方式，页面给出提示。</summary>
+    public bool ShowShortcutHint => Selected?.Descriptor.CreateDesktopShortcut ?? false;
     public bool IsPhp => Selected?.Kind == RuntimeKind.Php;
     public string LaunchButtonText => Selected is null ? L.T("打开") : L.T($"打开 {Selected.Name}");
     public bool CanLaunch => IsDesktopApp && Selected is not null &&
@@ -423,14 +472,15 @@ public sealed class RuntimesViewModel : ObservableObject
         }));
     }
 
-    /// <summary>把下载中心的任务同步到界面集合（只在 UI 线程调用）。</summary>
+    /// <summary>把下载中心的任务同步到界面集合（只在 UI 线程调用）；工具软件页只显示工具类任务。</summary>
     private void SyncDownloads()
     {
         var tasks = _engine.Downloads.Tasks;
+        static bool IsTool(RuntimeKind kind) => RuntimeCatalog.Get(kind).Category == RuntimeCategory.Tool;
         foreach (var task in tasks)
-            if (!Downloads.Contains(task)) Downloads.Add(task);
+            if (IsTool(task.Kind) == _toolsOnly && !Downloads.Contains(task)) Downloads.Add(task);
         for (var i = Downloads.Count - 1; i >= 0; i--)
-            if (!tasks.Contains(Downloads[i])) Downloads.RemoveAt(i);
+            if (!tasks.Contains(Downloads[i]) || IsTool(Downloads[i].Kind) != _toolsOnly) Downloads.RemoveAt(i);
         OnPropertyChanged(nameof(HasDownloads));
         OnPropertyChanged(nameof(HasFinishedDownloads));
         OnPropertyChanged(nameof(DownloadSummary));

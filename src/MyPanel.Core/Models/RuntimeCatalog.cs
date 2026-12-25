@@ -29,6 +29,15 @@ public sealed class RuntimeDescriptor
     /// <summary>桌面 GUI 程序（工具类）：安装后可直接启动，版本探测不能靠执行 exe。</summary>
     public bool DesktopApp { get; set; }
 
+    /// <summary>工具软件页的子分组（基础工具 / 包管理器 / 编辑器 / Agent 工具）。</summary>
+    public ToolGroup ToolGroup { get; set; } = ToolGroup.Basic;
+
+    /// <summary>安装后自动在桌面创建快捷方式，卸载时一并删除（编辑器与 Agent 工具）。</summary>
+    public bool CreateDesktopShortcut { get; set; }
+
+    /// <summary>下载物是官方安装器 exe（而不是免安装单文件），安装时静默/交互运行后再定位安装目录。</summary>
+    public bool InstallerExe { get; set; }
+
     /// <summary>
     /// 该运行时可作为「后台服务」被面板托管时填对应的 ServiceKind；语言运行时与桌面工具留空。
     /// 这是服务类型的唯一登记入口，一键启动 / 总览卡片 / 应用详情都从 ServiceCatalog 读取它，
@@ -223,7 +232,7 @@ public static partial class RuntimeCatalog
             },
             new()
             {
-                Kind = RuntimeKind.Dbx, Category = RuntimeCategory.Tool,
+                Kind = RuntimeKind.Dbx, Category = RuntimeCategory.Tool, ToolGroup = ToolGroup.Basic,
                 Name = "DBX 数据库管理器", Description = "轻量级多数据库客户端，可直连本面板的 MySQL / PostgreSQL / Redis",
                 DefaultVersion = "0.6.65", VersionChannel = "仅正式版",
                 UrlTemplate = "https://github.com/t8y2/dbx/releases/download/{tag}/DBX_{version}_x64-portable.zip",
@@ -255,7 +264,7 @@ public static partial class RuntimeCatalog
             },
             new()
             {
-                Kind = RuntimeKind.VsCode, Category = RuntimeCategory.Tool,
+                Kind = RuntimeKind.VsCode, Category = RuntimeCategory.Tool, ToolGroup = ToolGroup.Editor,
                 Name = "Visual Studio Code",
                 Description = "官方 Windows x64 便携版，解压即用；站点列表可一键用 VS Code 打开项目目录",
                 DefaultVersion = "1.145.1", VersionChannel = "仅稳定版",
@@ -269,12 +278,13 @@ public static partial class RuntimeCatalog
                                     @"C:\Program Files (x86)\Microsoft VS Code"],
                 FallbackVersions = ["1.145.1", "1.144.1", "1.143.1", "1.142.0"],
                 DesktopApp = true,
+                CreateDesktopShortcut = true,
                 // VS Code 便携模式靠安装目录里的 data 文件夹，不走环境变量
                 ToolDataFolder = "vscode", ToolDataEnv = ""
             },
             new()
             {
-                Kind = RuntimeKind.Composer, Category = RuntimeCategory.Tool,
+                Kind = RuntimeKind.Composer, Category = RuntimeCategory.Tool, ToolGroup = ToolGroup.PackageManager,
                 Name = "Composer", Description = "PHP 包管理器（官方 phar，自动接入面板已安装的 PHP）",
                 DefaultVersion = "2.11.2", VersionChannel = "仅稳定版",
                 UrlTemplate = "https://getcomposer.org/download/{version}/composer.phar",
@@ -288,7 +298,7 @@ public static partial class RuntimeCatalog
             },
             new()
             {
-                Kind = RuntimeKind.Maven, Category = RuntimeCategory.Tool,
+                Kind = RuntimeKind.Maven, Category = RuntimeCategory.Tool, ToolGroup = ToolGroup.PackageManager,
                 Name = "Maven", Description = "Apache Maven（Java 依赖管理与构建工具）",
                 DefaultVersion = "3.10.1", VersionChannel = "仅稳定版",
                 UrlTemplate = "https://archive.apache.org/dist/maven/maven-{major}/{version}/binaries/apache-maven-{version}-bin.zip",
@@ -301,7 +311,7 @@ public static partial class RuntimeCatalog
             },
             new()
             {
-                Kind = RuntimeKind.Git, Category = RuntimeCategory.Tool,
+                Kind = RuntimeKind.Git, Category = RuntimeCategory.Tool, ToolGroup = ToolGroup.Basic,
                 Name = "Git", Description = "Git for Windows 便携版（官方 MinGit，解压即用）",
                 DefaultVersion = "2.56.1", VersionChannel = "仅稳定版",
                 UrlTemplate = "",   // 版本对应的 release tag 带 .windows.N 后缀，由 GitHub API 动态解析
@@ -383,7 +393,7 @@ public static partial class RuntimeCatalog
             },
             new()
             {
-                Kind = RuntimeKind.Cloudflared, Category = RuntimeCategory.Tool,
+                Kind = RuntimeKind.Cloudflared, Category = RuntimeCategory.Tool, ToolGroup = ToolGroup.Basic,
                 Name = "Cloudflare Tunnel", Description = "内网穿透官方客户端，一键把本地站点发布到公网 HTTPS",
                 DefaultVersion = "2026.12.2", VersionChannel = "仅稳定版",
                 UrlTemplate = "https://github.com/cloudflare/cloudflared/releases/download/{version}/cloudflared-windows-amd64.exe",
@@ -393,6 +403,159 @@ public static partial class RuntimeCatalog
                        + "自动生成临时 HTTPS 公网地址（重启后地址会变化）；首次开启时自动下载。",
                 ProbeDirectories = [],
                 FallbackVersions = ["2026.12.2", "2026.12.1", "2026.11.1"]
+            },
+            new()
+            {
+                Kind = RuntimeKind.Gradle, Category = RuntimeCategory.Tool, ToolGroup = ToolGroup.PackageManager,
+                Name = "Gradle", Description = "Gradle 构建工具（官方二进制 zip，依赖已安装的 Java JDK）",
+                DefaultVersion = "9.9.4", VersionChannel = "仅稳定版",
+                UrlTemplate = "https://services.gradle.org/distributions/gradle-{version}-bin.zip",
+                Executable = @"bin\gradle.bat", VersionArguments = "--version",
+                Homepage = "https://gradle.org/releases/",
+                Note = "安装前面板必须已装 Java JDK；安装后自动把 JAVA_HOME 指向面板当前默认 JDK。"
+                       + "新开命令行窗口即可直接使用 gradle 命令；版本列表实时读取 Gradle 官方版本索引，自动过滤快照与里程碑版本。",
+                ProbeDirectories = [@"C:\Gradle", @"%USERPROFILE%\.gradle"],
+                FallbackVersions = ["9.9.4", "9.9.3", "8.14.9"]
+            },
+            new()
+            {
+                Kind = RuntimeKind.OpenIdea, Category = RuntimeCategory.Tool, ToolGroup = ToolGroup.Editor,
+                Name = "OpenIDEA", Description = "AI 代码编辑器（官方 Windows x64 便携版，解压即用）",
+                DefaultVersion = "0.1.63", VersionChannel = "仅稳定版",
+                UrlTemplate = "", Executable = "openidea.exe", VersionArguments = "",
+                Homepage = "https://openidea.sh/",
+                Note = "官方 Windows x64 便携版解压即用，数据目录保存在面板数据卷内；"
+                       + "安装后自动创建桌面快捷方式，卸载时一并删除快捷方式。",
+                ProbeDirectories = [@"%LOCALAPPDATA%\Programs\OpenIDEA"],
+                FallbackVersions = ["0.1.63"],
+                DesktopApp = true, CreateDesktopShortcut = true,
+                ToolDataFolder = "openidea", ToolDataEnv = ""
+            },
+            new()
+            {
+                Kind = RuntimeKind.OpenCode, Category = RuntimeCategory.Tool, ToolGroup = ToolGroup.Agent,
+                Name = "OpenCode", Description = "AI 编程 Agent 桌面端（官方 Windows x64 便携版）",
+                DefaultVersion = "2.6.7", VersionChannel = "仅稳定版",
+                UrlTemplate = "", Executable = "opencode-desktop.exe", VersionArguments = "",
+                Homepage = "https://opencode.ai/",
+                Note = "官方桌面端便携包解压即用，内含 opencode-desktop 与 opencode-cli；"
+                       + "安装后自动创建桌面快捷方式，卸载时一并删除快捷方式。",
+                ProbeDirectories = [@"%LOCALAPPDATA%\Programs\OpenCode"],
+                FallbackVersions = ["2.6.7"],
+                DesktopApp = true, CreateDesktopShortcut = true,
+                ToolDataFolder = "opencode", ToolDataEnv = ""
+            },
+            new()
+            {
+                Kind = RuntimeKind.WorkBuddy, Category = RuntimeCategory.Tool, ToolGroup = ToolGroup.Agent,
+                Name = "WorkBuddy", Description = "AI Agent 桌面工具（官方 Windows 安装包）",
+                DefaultVersion = "5.13.2.46730741", VersionChannel = "仅稳定版",
+                UrlTemplate = "", Executable = "WorkBuddy.exe", VersionArguments = "",
+                Homepage = "https://www.workbuddy.cn/",
+                Note = "使用官方 Windows 安装包安装；安装后自动创建桌面快捷方式，卸载时一并删除快捷方式；"
+                       + "在软件内更新后，本面板会自动识别并同步显示新版本。",
+                ProbeDirectories = [@"%LOCALAPPDATA%\Programs\WorkBuddy", @"%LOCALAPPDATA%\WorkBuddy"],
+                FallbackVersions = ["5.13.2.46730741"],
+                DesktopApp = true, CreateDesktopShortcut = true, InstallerExe = true,
+                ToolDataFolder = "workbuddy", ToolDataEnv = ""
+            },
+            new()
+            {
+                Kind = RuntimeKind.Trae, Category = RuntimeCategory.Tool, ToolGroup = ToolGroup.Agent,
+                Name = "TRAE", Description = "AI 编程 IDE（官方 Windows x64 安装包）",
+                DefaultVersion = "3.4.44", VersionChannel = "仅稳定版",
+                UrlTemplate = "", Executable = "TRAE CN.exe", VersionArguments = "",
+                Homepage = "https://www.trae.cn/",
+                Note = "使用 TRAE 官方国内版安装包安装；安装后自动创建桌面快捷方式，卸载时一并删除快捷方式；"
+                       + "在软件内更新后，本面板会自动识别并同步显示新版本。",
+                ProbeDirectories = [@"%LOCALAPPDATA%\Programs\Trae CN", @"%LOCALAPPDATA%\Programs\TRAE CN",
+                                    @"%LOCALAPPDATA%\Programs\Trae", @"%LOCALAPPDATA%\Programs\TRAE"],
+                FallbackVersions = ["3.4.44"],
+                DesktopApp = true, CreateDesktopShortcut = true, InstallerExe = true,
+                ToolDataFolder = "trae", ToolDataEnv = ""
+            },
+            new()
+            {
+                Kind = RuntimeKind.Qoder, Category = RuntimeCategory.Tool, ToolGroup = ToolGroup.Agent,
+                Name = "Qoder", Description = "AI 编程 IDE（官方 Windows x64 安装包）",
+                DefaultVersion = "0.6.12", VersionChannel = "仅稳定版",
+                UrlTemplate = "", Executable = "Qoder.exe", VersionArguments = "",
+                Homepage = "https://qoder.com/",
+                Note = "使用 Qoder 官方安装包安装；安装后自动创建桌面快捷方式，卸载时一并删除快捷方式；"
+                       + "在软件内更新后，本面板会自动识别并同步显示新版本。",
+                ProbeDirectories = [@"%LOCALAPPDATA%\Programs\Qoder", @"%LOCALAPPDATA%\Programs\Qoder IDE"],
+                FallbackVersions = ["0.6.12"],
+                DesktopApp = true, CreateDesktopShortcut = true, InstallerExe = true,
+                ToolDataFolder = "qoder", ToolDataEnv = ""
+            },
+            new()
+            {
+                Kind = RuntimeKind.Zcode, Category = RuntimeCategory.Tool, ToolGroup = ToolGroup.Agent,
+                Name = "ZCode", Description = "AI 编程编辑器（官方 Windows x64 安装包）",
+                DefaultVersion = "4.2.1", VersionChannel = "仅稳定版",
+                UrlTemplate = "", Executable = "ZCode.exe", VersionArguments = "",
+                Homepage = "https://zcode.z.ai/",
+                Note = "使用 ZCode 官方安装包安装；安装后自动创建桌面快捷方式，卸载时一并删除快捷方式；"
+                       + "在软件内更新后，本面板会自动识别并同步显示新版本。",
+                ProbeDirectories = [@"%LOCALAPPDATA%\Programs\ZCode", @"%LOCALAPPDATA%\Programs\Zcode"],
+                FallbackVersions = ["4.2.1"],
+                DesktopApp = true, CreateDesktopShortcut = true, InstallerExe = true,
+                ToolDataFolder = "zcode", ToolDataEnv = ""
+            },
+            new()
+            {
+                Kind = RuntimeKind.MiniMaxCode, Category = RuntimeCategory.Tool, ToolGroup = ToolGroup.Agent,
+                Name = "MiniMax Code", Description = "AI Agent 工具（官方 Windows x64 安装包）",
+                DefaultVersion = "3.1.29", VersionChannel = "仅稳定版",
+                UrlTemplate = "", Executable = "MiniMax Code.exe", VersionArguments = "",
+                Homepage = "https://code.minimax.cn/",
+                Note = "使用 MiniMax Code 官方安装包安装；安装后自动创建桌面快捷方式，卸载时一并删除快捷方式；"
+                       + "在软件内更新后，本面板会自动识别并同步显示新版本。",
+                ProbeDirectories = [@"%LOCALAPPDATA%\Programs\MiniMax Code", @"%LOCALAPPDATA%\Programs\MiniMaxCode"],
+                FallbackVersions = ["3.1.29"],
+                DesktopApp = true, CreateDesktopShortcut = true, InstallerExe = true,
+                ToolDataFolder = "minimaxcode", ToolDataEnv = ""
+            },
+            new()
+            {
+                Kind = RuntimeKind.ClaudeCode, Category = RuntimeCategory.Tool, ToolGroup = ToolGroup.Agent,
+                Name = "Claude Code", Description = "Anthropic 官方命令行 AI 编程 Agent（Windows x64 原生包）",
+                DefaultVersion = "2.1.358", VersionChannel = "仅稳定版",
+                UrlTemplate = "https://github.com/anthropics/claude-code/releases/download/v{version}/claude-win32-x64.zip",
+                Executable = "claude.exe", VersionArguments = "--version",
+                Homepage = "https://claude.com/product/claude-code",
+                Note = "官方 Windows x64 原生压缩包解压即用；安装后自动写进 PATH，新开命令行窗口即可使用 claude 命令；"
+                       + "同时创建桌面快捷方式，卸载时一并删除快捷方式。",
+                ProbeDirectories = [@"%USERPROFILE%\.local\bin", @"%LOCALAPPDATA%\Programs\Claude Code"],
+                FallbackVersions = ["2.1.358"],
+                CreateDesktopShortcut = true
+            },
+            new()
+            {
+                Kind = RuntimeKind.Codex, Category = RuntimeCategory.Tool, ToolGroup = ToolGroup.Agent,
+                Name = "Codex", Description = "OpenAI 官方命令行 AI 编程 Agent（Windows x64 单文件）",
+                DefaultVersion = "0.180.0", VersionChannel = "仅稳定版",
+                UrlTemplate = "", Executable = "codex.exe", VersionArguments = "--version",
+                Homepage = "https://github.com/openai/codex",
+                Note = "官方 Windows x64 单文件 exe，免安装；安装后自动写进 PATH，新开命令行窗口即可使用 codex 命令；"
+                       + "同时创建桌面快捷方式，卸载时一并删除快捷方式。",
+                ProbeDirectories = [@"%LOCALAPPDATA%\Programs\Codex", @"%USERPROFILE%\.codex\bin"],
+                FallbackVersions = ["0.180.0"],
+                CreateDesktopShortcut = true
+            },
+            new()
+            {
+                Kind = RuntimeKind.Cursor, Category = RuntimeCategory.Tool, ToolGroup = ToolGroup.Agent,
+                Name = "Cursor", Description = "AI 代码编辑器（官方 Windows x64 安装包）",
+                DefaultVersion = "3.36.4", VersionChannel = "仅稳定版",
+                UrlTemplate = "", Executable = "Cursor.exe", VersionArguments = "",
+                Homepage = "https://cursor.com/",
+                Note = "使用 Cursor 官方安装包安装；安装后自动创建桌面快捷方式，卸载时一并删除快捷方式；"
+                       + "在软件内更新后，本面板会自动识别并同步显示新版本。",
+                ProbeDirectories = [@"%LOCALAPPDATA%\Programs\cursor", @"%LOCALAPPDATA%\Programs\Cursor"],
+                FallbackVersions = ["3.36.4"],
+                DesktopApp = true, CreateDesktopShortcut = true, InstallerExe = true,
+                ToolDataFolder = "cursor", ToolDataEnv = ""
             }
         };
         return list.ToDictionary(x => x.Kind);
@@ -473,6 +636,59 @@ public static partial class RuntimeCatalog
                 $"https://github.com/cloudflare/cloudflared/releases/download/{v}/cloudflared-windows-amd64.exe",
                 $"cloudflared-{v}-windows-amd64.exe", ArchiveKind.Exe, null);
         }
+
+        // OpenIDEA：GitHub Release 的 Windows x64 便携包
+        if (kind == RuntimeKind.OpenIdea)
+            return await FindOpenIdeaAsync(version, ct).ConfigureAwait(false)
+                   ?? throw new InvalidOperationException($"无法解析 {d.Name} {version} 的官方下载地址，请检查网络后重试");
+
+        // OpenCode：官方桌面端更新接口给出便携 zip 与 SHA256
+        if (kind == RuntimeKind.OpenCode)
+            return await FindOpenCodeAsync(version, ct).ConfigureAwait(false)
+                   ?? throw new InvalidOperationException($"无法解析 {d.Name} {version} 的官方下载地址，请检查网络后重试");
+
+        // WorkBuddy：官方更新接口给出安装包地址与 SHA256
+        if (kind == RuntimeKind.WorkBuddy)
+            return await FindWorkBuddyAsync(version, ct).ConfigureAwait(false)
+                   ?? throw new InvalidOperationException($"无法解析 {d.Name} {version} 的官方下载地址，请检查网络后重试");
+
+        // TRAE：官方版本接口给出 Windows x64 安装包地址
+        if (kind == RuntimeKind.Trae)
+            return await FindTraeAsync(version, ct).ConfigureAwait(false)
+                   ?? throw new InvalidOperationException($"无法解析 {d.Name} {version} 的官方下载地址，请检查网络后重试");
+
+        // Qoder：官方固定 latest 安装包地址（版本号只用于展示与更新记录）
+        if (kind == RuntimeKind.Qoder)
+        {
+            var v = version.TrimStart('v', 'V');
+            return new DownloadSource(
+                "https://download.qoder.com/release/latest/QoderIDEUserSetup-x64.exe",
+                $"QoderIDEUserSetup-x64-{v}.exe", ArchiveKind.Exe, null);
+        }
+
+        // ZCode：官方文档安装页给出 CDN 直链
+        if (kind == RuntimeKind.Zcode)
+            return await FindZCodeAsync(version, ct).ConfigureAwait(false)
+                   ?? throw new InvalidOperationException($"无法解析 {d.Name} {version} 的官方下载地址，请检查网络后重试");
+
+        // MiniMax Code：官网页面给出 CDN 直链
+        if (kind == RuntimeKind.MiniMaxCode)
+            return await FindMiniMaxCodeAsync(version, ct).ConfigureAwait(false)
+                   ?? throw new InvalidOperationException($"无法解析 {d.Name} {version} 的官方下载地址，请检查网络后重试");
+
+        // Codex：GitHub Release tag 带 rust-v 前缀，资产是 Windows x64 单文件 exe
+        if (kind == RuntimeKind.Codex)
+        {
+            var v = version.TrimStart('v', 'V');
+            return new DownloadSource(
+                $"https://github.com/openai/codex/releases/download/rust-v{v}/codex-x86_64-pc-windows-msvc.exe",
+                $"codex-{v}-x86_64-pc-windows-msvc.exe", ArchiveKind.Exe, null);
+        }
+
+        // Cursor：官方下载接口给出带 commit 的安装包地址与版本
+        if (kind == RuntimeKind.Cursor)
+            return await FindCursorAsync(version, ct).ConfigureAwait(false)
+                   ?? throw new InvalidOperationException($"无法解析 {d.Name} {version} 的官方下载地址，请检查网络后重试");
 
         var url = d.UrlTemplate
             .Replace("{tag}", "v" + version.TrimStart('v', 'V'), StringComparison.Ordinal)
@@ -909,6 +1125,344 @@ public static partial class RuntimeCatalog
             fallbackName, ArchiveKind.SevenZip, null);
     }
 
+    /// <summary>Gradle：官方 versions/all 索引，过滤快照 / 夜间 / 里程碑版本，只留正式版。</summary>
+    private static async Task<List<string>> FetchGradleStableAsync(HttpClient http, CancellationToken ct)
+    {
+        var json = await http.GetStringAsync("https://services.gradle.org/versions/all", ct).ConfigureAwait(false);
+        using var doc = JsonDocument.Parse(json);
+        var candidates = new List<string>();
+        foreach (var item in doc.RootElement.EnumerateArray())
+        {
+            if (item.TryGetProperty("snapshot", out var snap) && snap.GetBoolean()) continue;
+            if (item.TryGetProperty("nightly", out var nightly) && nightly.GetBoolean()) continue;
+            if (item.TryGetProperty("broken", out var broken) && broken.GetBoolean()) continue;
+            var v = item.TryGetProperty("version", out var ver) ? ver.GetString() ?? "" : "";
+            if (!Regex.IsMatch(v, @"^\d+\.\d+(\.\d+)?$")) continue;
+            candidates.Add(v);
+        }
+        return LatestPerMinor(candidates, 6);
+    }
+
+    /// <summary>OpenIDEA：GitHub releases 正式版（tag 形如 v0.1.63，跳过 nightly 预发布）。</summary>
+    private static async Task<List<string>> FetchOpenIdeaStableAsync(HttpClient http, CancellationToken ct)
+    {
+        var json = await http.GetStringAsync(
+            "https://api.github.com/repos/l0ng-ai/openidea/releases?per_page=20", ct).ConfigureAwait(false);
+        using var doc = JsonDocument.Parse(json);
+        var versions = new List<string>();
+        foreach (var item in doc.RootElement.EnumerateArray())
+        {
+            if (item.TryGetProperty("draft", out var draft) && draft.GetBoolean()) continue;
+            if (item.TryGetProperty("prerelease", out var pre) && pre.GetBoolean()) continue;
+            var v = (item.GetProperty("tag_name").GetString() ?? "").TrimStart('v', 'V');
+            if (Regex.IsMatch(v, @"^\d+\.\d+\.\d+$")) versions.Add(v);
+        }
+        return LatestPerMinor(versions, 6);
+    }
+
+    private static async Task<DownloadSource?> FindOpenIdeaAsync(string version, CancellationToken ct)
+    {
+        var v = version.TrimStart('v', 'V');
+        try
+        {
+            using var http = CreateClient();
+            http.Timeout = TimeSpan.FromSeconds(15);
+            var json = await http.GetStringAsync(
+                $"https://api.github.com/repos/l0ng-ai/openidea/releases/tags/v{v}", ct).ConfigureAwait(false);
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.TryGetProperty("assets", out var assets))
+                foreach (var asset in assets.EnumerateArray())
+                {
+                    var name = asset.GetProperty("name").GetString() ?? "";
+                    if (!name.EndsWith("_windows_x64_portable.zip", StringComparison.OrdinalIgnoreCase)) continue;
+                    var url = asset.GetProperty("browser_download_url").GetString() ?? "";
+                    if (url.Length > 0) return new DownloadSource(url, name, ArchiveKind.Zip, null);
+                }
+        }
+        catch (Exception ex)
+        {
+            Infrastructure.PanelLog.Warn($"Failed to query OpenIDEA {v} assets: {ex.Message}");
+        }
+        var fallback = $"OpenIDEA_{v}_windows_x64_portable.zip";
+        return new DownloadSource(
+            $"https://github.com/l0ng-ai/openidea/releases/download/v{v}/{fallback}",
+            fallback, ArchiveKind.Zip, null);
+    }
+
+    /// <summary>OpenCode：官方桌面端更新接口，只返回当前最新版。</summary>
+    private static async Task<List<string>> FetchOpenCodeStableAsync(HttpClient http, CancellationToken ct)
+    {
+        var json = await http.GetStringAsync(
+            "https://opencode.ai/update/api/latest/desktop/opencode", ct).ConfigureAwait(false);
+        using var doc = JsonDocument.Parse(json);
+        var v = (doc.RootElement.TryGetProperty("version", out var ver) ? ver.GetString() ?? "" : "")
+            .TrimStart('v', 'V');
+        return Regex.IsMatch(v, @"^\d+\.\d+\.\d+$") ? [v] : [];
+    }
+
+    private static async Task<DownloadSource?> FindOpenCodeAsync(string version, CancellationToken ct)
+    {
+        var v = version.TrimStart('v', 'V');
+        try
+        {
+            using var http = CreateClient();
+            http.Timeout = TimeSpan.FromSeconds(20);
+            var json = await http.GetStringAsync(
+                "https://opencode.ai/update/api/latest/desktop/opencode", ct).ConfigureAwait(false);
+            using var doc = JsonDocument.Parse(json);
+            var latest = doc.RootElement.TryGetProperty("version", out var ver) ? ver.GetString() ?? "" : "";
+            if (!latest.Equals(v, StringComparison.OrdinalIgnoreCase)) return null;
+            if (!doc.RootElement.TryGetProperty("metadata", out var meta) ||
+                !meta.TryGetProperty("targets", out var targets) ||
+                !targets.TryGetProperty("windows-x64", out var target) ||
+                !target.TryGetProperty("url", out var urlEl)) return null;
+            var url = urlEl.GetString() ?? "";
+            if (url.Length == 0) return null;
+            var sha = target.TryGetProperty("sha256", out var s) ? s.GetString() : null;
+            return new DownloadSource(url, $"opencode-desktop-{v}-win-x64.zip", ArchiveKind.Zip, sha);
+        }
+        catch (Exception ex)
+        {
+            Infrastructure.PanelLog.Warn($"Failed to query OpenCode {v}: {ex.Message}");
+            return null;
+        }
+    }
+
+    /// <summary>WorkBuddy：官方更新接口返回版本、安装包地址与 SHA256。</summary>
+    private static async Task<List<string>> FetchWorkBuddyStableAsync(HttpClient http, CancellationToken ct)
+    {
+        var json = await http.GetStringAsync(
+            "https://www.workbuddy.cn/v2/update?platform=workbuddy-win32-x64-user", ct).ConfigureAwait(false);
+        using var doc = JsonDocument.Parse(json);
+        var v = (doc.RootElement.TryGetProperty("version", out var ver) ? ver.GetString() ?? "" : "").Trim();
+        return Regex.IsMatch(v, @"^\d+(\.\d+){1,3}$") ? [v] : [];
+    }
+
+    private static async Task<DownloadSource?> FindWorkBuddyAsync(string version, CancellationToken ct)
+    {
+        var v = version.TrimStart('v', 'V');
+        try
+        {
+            using var http = CreateClient();
+            http.Timeout = TimeSpan.FromSeconds(20);
+            var json = await http.GetStringAsync(
+                "https://www.workbuddy.cn/v2/update?platform=workbuddy-win32-x64-user", ct).ConfigureAwait(false);
+            using var doc = JsonDocument.Parse(json);
+            var latest = doc.RootElement.TryGetProperty("version", out var ver) ? ver.GetString() ?? "" : "";
+            if (!latest.Trim().Equals(v, StringComparison.OrdinalIgnoreCase)) return null;
+            var url = doc.RootElement.TryGetProperty("url", out var u) ? u.GetString() ?? "" : "";
+            if (url.Length == 0) return null;
+            var sha = doc.RootElement.TryGetProperty("sha256hash", out var s) ? s.GetString() : null;
+            return new DownloadSource(url, $"WorkBuddy-{v}-win32-x64-user.exe", ArchiveKind.Exe, sha);
+        }
+        catch (Exception ex)
+        {
+            Infrastructure.PanelLog.Warn($"Failed to query WorkBuddy {v}: {ex.Message}");
+            return null;
+        }
+    }
+
+    /// <summary>TRAE：官方版本接口给出各平台安装包地址。</summary>
+    private static async Task<List<string>> FetchTraeStableAsync(HttpClient http, CancellationToken ct)
+    {
+        var json = await http.GetStringAsync(
+            "https://api.trae.cn/icube/api/v1/native/version/trae/cn/latest", ct).ConfigureAwait(false);
+        using var doc = JsonDocument.Parse(json);
+        var versions = new List<string>();
+        if (doc.RootElement.TryGetProperty("data", out var data) &&
+            data.TryGetProperty("manifest", out var manifest) &&
+            manifest.TryGetProperty("win32", out var win) &&
+            win.TryGetProperty("versions", out var list))
+            foreach (var item in list.EnumerateArray())
+            {
+                if (item.TryGetProperty("arch", out var arch) && (arch.GetString() ?? "") != "x64") continue;
+                var v = item.TryGetProperty("version", out var ver) ? ver.GetString() ?? "" : "";
+                if (Regex.IsMatch(v, @"^\d+\.\d+\.\d+$")) versions.Add(v);
+            }
+        return versions.Distinct(StringComparer.Ordinal)
+            .OrderBy(v => v, VersionDescending).Take(6).ToList();
+    }
+
+    private static async Task<DownloadSource?> FindTraeAsync(string version, CancellationToken ct)
+    {
+        var v = version.TrimStart('v', 'V');
+        try
+        {
+            using var http = CreateClient();
+            http.Timeout = TimeSpan.FromSeconds(20);
+            var json = await http.GetStringAsync(
+                "https://api.trae.cn/icube/api/v1/native/version/trae/cn/latest", ct).ConfigureAwait(false);
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.TryGetProperty("data", out var data) &&
+                data.TryGetProperty("manifest", out var manifest) &&
+                manifest.TryGetProperty("win32", out var win) &&
+                win.TryGetProperty("versions", out var list))
+                foreach (var item in list.EnumerateArray())
+                {
+                    if (item.TryGetProperty("arch", out var arch) && (arch.GetString() ?? "") != "x64") continue;
+                    var itemVersion = item.TryGetProperty("version", out var ver) ? ver.GetString() ?? "" : "";
+                    if (!itemVersion.Equals(v, StringComparison.OrdinalIgnoreCase)) continue;
+                    var url = item.TryGetProperty("url", out var u) ? u.GetString() ?? "" : "";
+                    if (url.Length == 0) continue;
+                    return new DownloadSource(url, $"TRAE_CN-Setup-x64-{v}.exe", ArchiveKind.Exe, null);
+                }
+        }
+        catch (Exception ex)
+        {
+            Infrastructure.PanelLog.Warn($"Failed to query TRAE {v}: {ex.Message}");
+        }
+        return null;
+    }
+
+    /// <summary>Qoder：从官方更新日志读取版本号，安装包使用官方 latest 固定地址。</summary>
+    private static async Task<List<string>> FetchQoderStableAsync(HttpClient http, CancellationToken ct)
+    {
+        var html = await http.GetStringAsync("https://qoder.com/changelog", ct).ConfigureAwait(false);
+        var versions = Regex.Matches(html, @"Qoder\s+(\d+\.\d+\.\d+)")
+            .Select(m => m.Groups[1].Value)
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(v => v, VersionDescending)
+            .Take(6)
+            .ToList();
+        return versions;
+    }
+
+    /// <summary>ZCode：从官方安装文档页解析 Windows x64 安装包版本与 CDN 直链。</summary>
+    private static async Task<List<string>> FetchZCodeStableAsync(HttpClient http, CancellationToken ct)
+    {
+        var html = await http.GetStringAsync("https://zcode.z.ai/cn/docs/install", ct).ConfigureAwait(false);
+        var versions = Regex.Matches(html,
+                @"cdn-zcode\.z\.ai/zcode/electron/releases/(\d+\.\d+\.\d+)/windows-x64/ZCode-[^""'\s<>]+\.exe")
+            .Select(m => m.Groups[1].Value)
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(v => v, VersionDescending)
+            .Take(6)
+            .ToList();
+        return versions;
+    }
+
+    private static async Task<DownloadSource?> FindZCodeAsync(string version, CancellationToken ct)
+    {
+        var v = version.TrimStart('v', 'V');
+        try
+        {
+            using var http = CreateClient();
+            http.Timeout = TimeSpan.FromSeconds(15);
+            var html = await http.GetStringAsync("https://zcode.z.ai/cn/docs/install", ct).ConfigureAwait(false);
+            var match = Regex.Match(html,
+                $@"(https://cdn-zcode\.z\.ai/zcode/electron/releases/{Regex.Escape(v)}/windows-x64/ZCode-[^""'\s<>]+\.exe)");
+            if (match.Success)
+                return new DownloadSource(match.Groups[1].Value, $"ZCode-{v}-win-x64.exe", ArchiveKind.Exe, null);
+        }
+        catch (Exception ex)
+        {
+            Infrastructure.PanelLog.Warn($"Failed to parse ZCode {v} download page: {ex.Message}");
+        }
+        return new DownloadSource(
+            $"https://cdn-zcode.z.ai/zcode/electron/releases/{v}/windows-x64/ZCode-{v}-win-x64.exe",
+            $"ZCode-{v}-win-x64.exe", ArchiveKind.Exe, null);
+    }
+
+    /// <summary>MiniMax Code：从官网页面解析 Windows x64 安装包版本与 CDN 直链。</summary>
+    private static async Task<List<string>> FetchMiniMaxCodeStableAsync(HttpClient http, CancellationToken ct)
+    {
+        var html = await http.GetStringAsync("https://code.minimax.cn/about", ct).ConfigureAwait(false);
+        var versions = Regex.Matches(html,
+                @"MiniMax(?:%20|\s)Code(?:%20|\s)Setup(?:%20|\s)(\d+\.\d+\.\d+)-x64\.exe")
+            .Select(m => m.Groups[1].Value)
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(v => v, VersionDescending)
+            .Take(6)
+            .ToList();
+        return versions;
+    }
+
+    private static async Task<DownloadSource?> FindMiniMaxCodeAsync(string version, CancellationToken ct)
+    {
+        var v = version.TrimStart('v', 'V');
+        try
+        {
+            using var http = CreateClient();
+            http.Timeout = TimeSpan.FromSeconds(15);
+            var html = await http.GetStringAsync("https://code.minimax.cn/about", ct).ConfigureAwait(false);
+            var match = Regex.Match(html,
+                $@"(https://filecdn\.minimax\.chat/[^""'\s<>]*MiniMax(?:%20|\s)Code(?:%20|\s)Setup(?:%20|\s){Regex.Escape(v)}-x64\.exe)");
+            if (match.Success)
+                return new DownloadSource(match.Groups[1].Value,
+                    $"MiniMaxCode-Setup-{v}-x64.exe", ArchiveKind.Exe, null);
+        }
+        catch (Exception ex)
+        {
+            Infrastructure.PanelLog.Warn($"Failed to parse MiniMax Code {v} download page: {ex.Message}");
+        }
+        return new DownloadSource(
+            $"https://filecdn.minimax.chat/public/minimax-agent-prod/release/MiniMax%20Code%20Setup%20{v}-x64.exe",
+            $"MiniMaxCode-Setup-{v}-x64.exe", ArchiveKind.Exe, null);
+    }
+
+    /// <summary>Claude Code：GitHub releases 正式版（tag 形如 v2.1.358）。</summary>
+    private static async Task<List<string>> FetchClaudeCodeStableAsync(HttpClient http, CancellationToken ct)
+    {
+        var json = await http.GetStringAsync(
+            "https://api.github.com/repos/anthropics/claude-code/releases?per_page=20", ct).ConfigureAwait(false);
+        using var doc = JsonDocument.Parse(json);
+        var versions = new List<string>();
+        foreach (var item in doc.RootElement.EnumerateArray())
+        {
+            if (item.TryGetProperty("draft", out var draft) && draft.GetBoolean()) continue;
+            if (item.TryGetProperty("prerelease", out var pre) && pre.GetBoolean()) continue;
+            var v = (item.GetProperty("tag_name").GetString() ?? "").TrimStart('v', 'V');
+            if (Regex.IsMatch(v, @"^\d+\.\d+\.\d+$")) versions.Add(v);
+        }
+        return versions.Distinct(StringComparer.Ordinal)
+            .OrderBy(v => v, VersionDescending).Take(8).ToList();
+    }
+
+    /// <summary>Codex：GitHub releases/latest 是正式版（tag 形如 rust-v0.180.0）。</summary>
+    private static async Task<List<string>> FetchCodexStableAsync(HttpClient http, CancellationToken ct)
+    {
+        var json = await http.GetStringAsync(
+            "https://api.github.com/repos/openai/codex/releases/latest", ct).ConfigureAwait(false);
+        using var doc = JsonDocument.Parse(json);
+        var tag = doc.RootElement.TryGetProperty("tag_name", out var t) ? t.GetString() ?? "" : "";
+        var v = Regex.Replace(tag.TrimStart('v', 'V'), @"^rust-", "", RegexOptions.IgnoreCase);
+        return Regex.IsMatch(v, @"^\d+\.\d+\.\d+$") ? [v] : [];
+    }
+
+    /// <summary>Cursor：官方下载接口返回稳定版版本号与带 commit 的安装包地址。</summary>
+    private static async Task<List<string>> FetchCursorStableAsync(HttpClient http, CancellationToken ct)
+    {
+        var json = await http.GetStringAsync(
+            "https://cursor.com/api/download?platform=win32-x64-user&releaseTrack=stable", ct).ConfigureAwait(false);
+        using var doc = JsonDocument.Parse(json);
+        var v = (doc.RootElement.TryGetProperty("version", out var ver) ? ver.GetString() ?? "" : "")
+            .TrimStart('v', 'V');
+        return Regex.IsMatch(v, @"^\d+\.\d+\.\d+$") ? [v] : [];
+    }
+
+    private static async Task<DownloadSource?> FindCursorAsync(string version, CancellationToken ct)
+    {
+        var v = version.TrimStart('v', 'V');
+        try
+        {
+            using var http = CreateClient();
+            http.Timeout = TimeSpan.FromSeconds(20);
+            var json = await http.GetStringAsync(
+                "https://cursor.com/api/download?platform=win32-x64-user&releaseTrack=stable", ct).ConfigureAwait(false);
+            using var doc = JsonDocument.Parse(json);
+            var latest = doc.RootElement.TryGetProperty("version", out var ver) ? ver.GetString() ?? "" : "";
+            if (!latest.Trim().Equals(v, StringComparison.OrdinalIgnoreCase)) return null;
+            var url = doc.RootElement.TryGetProperty("downloadUrl", out var u) ? u.GetString() ?? "" : "";
+            if (url.Length == 0) return null;
+            return new DownloadSource(url, $"Cursor-{v}-UserSetup-x64.exe", ArchiveKind.Exe, null);
+        }
+        catch (Exception ex)
+        {
+            Infrastructure.PanelLog.Warn($"Failed to query Cursor {v}: {ex.Message}");
+            return null;
+        }
+    }
+
     internal static HttpClient CreateClient()
     {
         var client = new HttpClient(new HttpClientHandler
@@ -973,6 +1527,17 @@ public static partial class RuntimeCatalog
                 RuntimeKind.SqlServer => await FetchSqlServerStableAsync(http, ct).ConfigureAwait(false),
                 RuntimeKind.Oracle => await FetchOracleStableAsync(http, ct).ConfigureAwait(false),
                 RuntimeKind.Cloudflared => await FetchCloudflaredStableAsync(http, ct).ConfigureAwait(false),
+                RuntimeKind.Gradle => await FetchGradleStableAsync(http, ct).ConfigureAwait(false),
+                RuntimeKind.OpenIdea => await FetchOpenIdeaStableAsync(http, ct).ConfigureAwait(false),
+                RuntimeKind.OpenCode => await FetchOpenCodeStableAsync(http, ct).ConfigureAwait(false),
+                RuntimeKind.WorkBuddy => await FetchWorkBuddyStableAsync(http, ct).ConfigureAwait(false),
+                RuntimeKind.Trae => await FetchTraeStableAsync(http, ct).ConfigureAwait(false),
+                RuntimeKind.Qoder => await FetchQoderStableAsync(http, ct).ConfigureAwait(false),
+                RuntimeKind.Zcode => await FetchZCodeStableAsync(http, ct).ConfigureAwait(false),
+                RuntimeKind.MiniMaxCode => await FetchMiniMaxCodeStableAsync(http, ct).ConfigureAwait(false),
+                RuntimeKind.ClaudeCode => await FetchClaudeCodeStableAsync(http, ct).ConfigureAwait(false),
+                RuntimeKind.Codex => await FetchCodexStableAsync(http, ct).ConfigureAwait(false),
+                RuntimeKind.Cursor => await FetchCursorStableAsync(http, ct).ConfigureAwait(false),
                 _ => []
             };
             return list.Count > 0 ? list : null;

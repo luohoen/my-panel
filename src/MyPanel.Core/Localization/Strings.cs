@@ -1318,5 +1318,92 @@ public static class Strings
         ["删除自有域名配置"] = "Delete own-domain configuration",
         ["站点不存在"] = "The site does not exist",
         ["Cloudflare 隧道"] = "Cloudflare tunnel",
+
+        // ---- 2.3.1 工具软件独立栏目、编辑器与 Agent 工具 ----
+        ["基础工具"] = "Basic tools",
+        ["包管理器"] = "Package managers",
+        ["编辑器"] = "Editors",
+        ["Agent 工具"] = "Agent tools",
+        ["基础工具、包管理器、编辑器与 Agent 工具"] = "Basic tools, package managers, editors and agent tools",
+        [" 项 · 基础工具 "] = " items · Basic tools ",
+        [" / 基础工具 "] = " / Basic tools ",
+        [" / 包管理器 "] = " / Package managers ",
+        [" / 编辑器 "] = " / Editors ",
+        [" / Agent 工具 "] = " / Agent tools ",
+        ["该工具使用官方安装程序安装：下载后会启动安装程序（多数会自动静默完成，必要时请在安装窗口完成安装），完成后自动创建桌面快捷方式。"] =
+            "This tool uses the official installer: the installer starts after download (most finish silently; complete it in the installer window if needed) and a desktop shortcut is created automatically.",
+        ["编辑器与 Agent 工具安装后会自动创建桌面快捷方式，卸载时一并删除；软件内更新后本面板会自动同步识别新版本。"] =
+            "Editors and agent tools get a desktop shortcut after installation, which is removed on uninstall; when the app updates itself, MyPanel detects and syncs the new version automatically.",
+        ["（工具软件可直接更新到官方最新版本；再点按钮即可更新）"] =
+            " (tools can update directly to the latest official version; click the button again to update)",
+        ["将安装官方最新版本并替换当前版本，桌面快捷方式会同步到新版本。\n"] =
+            "The latest official version will be installed and replace the current one; the desktop shortcut will be updated.\n",
+        ["桌面快捷方式已同步。"] = "desktop shortcut updated.",
+        ["这是本机导入的版本，面板不接管它的安装目录，不提供自动更新；如需新版本请在「工具软件」里手动安装。"] =
+            "This is a locally imported version; the panel does not manage its folder or offer auto updates. Install newer versions manually in Tools.",
+        ["这会从面板卸载该工具并删除桌面快捷方式；若程序装在系统默认位置，程序文件会保留。"] =
+            "This uninstalls the tool from the panel and removes its desktop shortcut; if the app is installed in its default system location, its program files are kept.",
+        [" · 暂未发现新版本；"] = " · no new version found; ",
+        ["（程序目录保留在 "] = " (program folder kept at ",
+        ["程序目录保留在 "] = "The program folder stays at ",
+        ["，只从面板移除登记；"] = ", and is only unregistered from the panel; ",
+        ["桌面快捷方式会一并删除。\n"] = "The desktop shortcut is removed too.\n",
+        ["正在启动 "] = "Starting ",
+        [" 安装程序…"] = " installer…",
+        ["正在静默安装 "] = "Silently installing ",
+        ["，请按提示完成安装…"] = ", follow the prompts to finish installing…",
+        ["正在准备 "] = "Preparing ",
+        [" 客户端…"] = " client…",
+        [" 安装介质…"] = " installation media…",
+        ["无法解析 "] = "Cannot resolve ",
+        [" 的官方下载地址，请检查网络后重试"] = " official download URL; check your network and try again",
+        [" 安装未完成或未找到 "] = " installation did not finish or ",
+        ["，请重试并在安装窗口完成安装"] = " was not found; please retry and complete the installation in the installer window",
+        [" 安装程序超时未结束，请重试"] = " installer timed out; please try again",
+        ["安装程序未下载成功"] = "Installer was not downloaded successfully",
+
+        // —— 新工具的描述与说明 ——
+        ["Gradle 构建工具（官方二进制 zip，依赖已安装的 Java JDK）"] =
+            "Gradle build tool (official binary zip; requires an installed Java JDK)",
+        ["安装前面板必须已装 Java JDK；安装后自动把 JAVA_HOME 指向面板当前默认 JDK。新开命令行窗口即可直接使用 gradle 命令；版本列表实时读取 Gradle 官方版本索引，自动过滤快照与里程碑版本。"] =
+            "Java JDK must be installed first; JAVA_HOME is then pointed to the panel's current default JDK. The gradle command works in any new terminal; the version list is read live from Gradle's official version index, filtering out snapshots and milestones.",
+        ["AI 代码编辑器（官方 Windows x64 便携版，解压即用）"] =
+            "AI code editor (official Windows x64 portable build, extract and run)",
+        ["官方 Windows x64 便携版解压即用，数据目录保存在面板数据卷内；安装后自动创建桌面快捷方式，卸载时一并删除快捷方式。"] =
+            "Official Windows x64 portable build, extract and run; data is stored in the panel's data volume. A desktop shortcut is created on install and removed on uninstall.",
+        ["AI 编程 Agent 桌面端（官方 Windows x64 便携版）"] =
+            "AI coding agent desktop app (official Windows x64 portable build)",
+        ["官方桌面端便携包解压即用，内含 opencode-desktop 与 opencode-cli；安装后自动创建桌面快捷方式，卸载时一并删除快捷方式。"] =
+            "Official desktop portable package, extract and run; includes opencode-desktop and opencode-cli. A desktop shortcut is created on install and removed on uninstall.",
+        ["AI Agent 桌面工具（官方 Windows 安装包）"] =
+            "AI agent desktop tool (official Windows installer)",
+        ["使用官方 Windows 安装包安装；安装后自动创建桌面快捷方式，卸载时一并删除快捷方式；在软件内更新后，本面板会自动识别并同步显示新版本。"] =
+            "Installed with the official Windows installer; a desktop shortcut is created on install and removed on uninstall. When the app updates itself, MyPanel detects and shows the new version automatically.",
+        ["AI 编程 IDE（官方 Windows x64 安装包）"] =
+            "AI coding IDE (official Windows x64 installer)",
+        ["使用 TRAE 官方国内版安装包安装；安装后自动创建桌面快捷方式，卸载时一并删除快捷方式；在软件内更新后，本面板会自动识别并同步显示新版本。"] =
+            "Installed with the official TRAE China installer; a desktop shortcut is created on install and removed on uninstall. When the app updates itself, MyPanel detects and shows the new version automatically.",
+        ["使用 Qoder 官方安装包安装；安装后自动创建桌面快捷方式，卸载时一并删除快捷方式；在软件内更新后，本面板会自动识别并同步显示新版本。"] =
+            "Installed with the official Qoder installer; a desktop shortcut is created on install and removed on uninstall. When the app updates itself, MyPanel detects and shows the new version automatically.",
+        ["AI 编程编辑器（官方 Windows x64 安装包）"] =
+            "AI coding editor (official Windows x64 installer)",
+        ["使用 ZCode 官方安装包安装；安装后自动创建桌面快捷方式，卸载时一并删除快捷方式；在软件内更新后，本面板会自动识别并同步显示新版本。"] =
+            "Installed with the official ZCode installer; a desktop shortcut is created on install and removed on uninstall. When the app updates itself, MyPanel detects and shows the new version automatically.",
+        ["AI Agent 工具（官方 Windows x64 安装包）"] =
+            "AI agent tool (official Windows x64 installer)",
+        ["使用 MiniMax Code 官方安装包安装；安装后自动创建桌面快捷方式，卸载时一并删除快捷方式；在软件内更新后，本面板会自动识别并同步显示新版本。"] =
+            "Installed with the official MiniMax Code installer; a desktop shortcut is created on install and removed on uninstall. When the app updates itself, MyPanel detects and shows the new version automatically.",
+        ["Anthropic 官方命令行 AI 编程 Agent（Windows x64 原生包）"] =
+            "Anthropic official command-line AI coding agent (Windows x64 native package)",
+        ["官方 Windows x64 原生压缩包解压即用；安装后自动写进 PATH，新开命令行窗口即可使用 claude 命令；同时创建桌面快捷方式，卸载时一并删除快捷方式。"] =
+            "Official Windows x64 native archive, extract and run; added to PATH on install so the claude command works in any new terminal; a desktop shortcut is created and removed on uninstall.",
+        ["OpenAI 官方命令行 AI 编程 Agent（Windows x64 单文件）"] =
+            "OpenAI official command-line AI coding agent (Windows x64 single file)",
+        ["官方 Windows x64 单文件 exe，免安装；安装后自动写进 PATH，新开命令行窗口即可使用 codex 命令；同时创建桌面快捷方式，卸载时一并删除快捷方式。"] =
+            "Official Windows x64 single-file exe with no installer; added to PATH on install so the codex command works in any new terminal; a desktop shortcut is created and removed on uninstall.",
+        ["AI 代码编辑器（官方 Windows x64 安装包）"] =
+            "AI code editor (official Windows x64 installer)",
+        ["使用 Cursor 官方安装包安装；安装后自动创建桌面快捷方式，卸载时一并删除快捷方式；在软件内更新后，本面板会自动识别并同步显示新版本。"] =
+            "Installed with the official Cursor installer; a desktop shortcut is created on install and removed on uninstall. When the app updates itself, MyPanel detects and shows the new version automatically.",
     };
 }
