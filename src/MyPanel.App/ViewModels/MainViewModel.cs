@@ -100,6 +100,8 @@ public sealed class MainViewModel : ObservableObject
     /// <summary>页头 / 菜单栏共用的启停切换命令，执行期间自动禁用避免连点。</summary>
     public AsyncCommand ToggleRunCommand { get; }
     public RelayCommand RefreshCommand { get; }
+    /// <summary>顶部错误提示的关闭按钮：手动清掉当前错误文案。</summary>
+    public RelayCommand DismissErrorCommand { get; }
 
     // ---------- 自动检查更新（启动后静默检查并下载，完成后在顶部「帮助」后面提示） ----------
 
@@ -182,6 +184,7 @@ public sealed class MainViewModel : ObservableObject
             IsBusy = false;
         }, ex => { IsBusy = false; ReportError(ex); });
         RefreshCommand = new RelayCommand(() => _ = RefreshAsync());
+        DismissErrorCommand = new RelayCommand(() => ErrorText = "");
 
         Navigate("Overview");
         _timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };

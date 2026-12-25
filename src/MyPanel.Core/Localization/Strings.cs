@@ -332,6 +332,7 @@ public static class Strings
         ["新增"] = "Add",
         ["编辑"] = "Edit",
         ["关闭"] = "Close",
+        ["关闭提示"] = "Dismiss",
         ["保存"] = "Save",
         ["取消"] = "Cancel",
         ["确定"] = "OK",

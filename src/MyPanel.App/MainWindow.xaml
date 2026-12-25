@@ -391,10 +391,17 @@
                         </Grid.RowDefinitions>
 
                         <Border Grid.Row="0" CornerRadius="10" Background="{StaticResource RedSoftBrush}"
-                                Margin="32,0,32,14" Padding="14,10"
+                                Margin="32,0,32,14" Padding="14,8,8,8"
                                 Visibility="{Binding ErrorText, Converter={StaticResource StringVisible}}">
-                            <TextBlock Text="{Binding ErrorText}" Foreground="{StaticResource RedBrush}"
-                                       TextWrapping="Wrap" FontSize="12.5" />
+                            <DockPanel>
+                                <Button DockPanel.Dock="Right" Style="{StaticResource GhostButton}" Content="✕"
+                                        Foreground="{StaticResource RedBrush}" FontSize="12" Height="24" Padding="7,0"
+                                        VerticalAlignment="Center" Margin="10,0,0,0"
+                                        Command="{Binding DismissErrorCommand}"
+                                        ToolTip="{loc:Loc '关闭提示'}" />
+                                <TextBlock Text="{Binding ErrorText}" Foreground="{StaticResource RedBrush}"
+                                           TextWrapping="Wrap" FontSize="12.5" VerticalAlignment="Center" />
+                            </DockPanel>
                         </Border>
 
                         <ContentControl Grid.Row="1" Content="{Binding CurrentView}" Margin="32,0,32,20" />

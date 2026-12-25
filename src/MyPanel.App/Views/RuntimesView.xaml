@@ -82,7 +82,7 @@
                                         Margin="10,0,0,0">
                                 <Button Style="{StaticResource PrimaryButton}" Content="{Binding LaunchButtonText}"
                                         Command="{Binding LaunchCommand}" Margin="0,0,8,0"
-                                        Visibility="{Binding IsDesktopApp, Converter={StaticResource BoolVisible}}" />
+                                        Visibility="{Binding CanLaunch, Converter={StaticResource BoolVisible}}" />
                                 <Button Style="{StaticResource SecondaryButton}" Content="{loc:Loc 'PHP 扩展'}"
                                         Command="{Binding OpenExtensionsCommand}" Margin="0,0,8,0"
                                         Visibility="{Binding IsPhp, Converter={StaticResource BoolVisible}}" />
