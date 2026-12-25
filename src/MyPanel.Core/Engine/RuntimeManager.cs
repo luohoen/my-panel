@@ -1580,9 +1580,8 @@ SQLCOLLATION="SQL_Latin1_General_CP1_CI_AS"
         }
         else if (kind == InstallerKind.Nsis)
         {
-            psi.ArgumentList.Add("/S");
-            // NSIS 要求 /D= 必须是最后一个参数且不能加引号
-            psi.ArgumentList.Add($"/D={targetDir}");
+            // NSIS 要求 /D= 必须是最后一个参数且不能加引号，不能用 ArgumentList（路径含空格会被加引号）
+            psi.Arguments = "/S /D=" + targetDir;
         }
 
         using var process = Process.Start(psi) ?? throw new InvalidOperationException("无法启动安装程序");
