@@ -391,6 +391,8 @@ public sealed class RuntimeInstance
 
     /// <summary>true = 用户从本机已有目录导入，卸载时不会删除目录。</summary>
     public bool Imported { get; set; }
+    /// <summary>安装器写入 Windows「卸载或更改程序」的注册表键，卸载时精准清理。</summary>
+    public List<string> UninstallKeys { get; set; } = [];
     public DateTime InstalledAt { get; set; } = DateTime.Now;
 
     [JsonIgnore]

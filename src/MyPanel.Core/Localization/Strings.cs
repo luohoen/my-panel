@@ -1344,8 +1344,10 @@ public static class Strings
         ["桌面快捷方式已同步。"] = "desktop shortcut updated.",
         ["这是本机导入的版本，面板不接管它的安装目录，不提供自动更新；如需新版本请在「工具软件」里手动安装。"] =
             "This is a locally imported version; the panel does not manage its folder or offer auto updates. Install newer versions manually in Tools.",
-        ["这会从面板卸载该工具并删除桌面快捷方式；若程序装在系统默认位置，程序文件会保留。"] =
-            "This uninstalls the tool from the panel and removes its desktop shortcut; if the app is installed in its default system location, its program files are kept.",
+        ["这会卸载该工具，并删除桌面快捷方式与系统「卸载或更改程序」中的条目。"] =
+            "This uninstalls the tool and removes its desktop shortcut and its entry in Windows Installed Apps.",
+        ["，并已清理系统卸载列表"] = ", and removed its Windows uninstall entry",
+        [" 的程序目录"] = " program folder",
         [" · 暂未发现新版本；"] = " · no new version found; ",
         ["（程序目录保留在 "] = " (program folder kept at ",
         ["程序目录保留在 "] = "The program folder stays at ",

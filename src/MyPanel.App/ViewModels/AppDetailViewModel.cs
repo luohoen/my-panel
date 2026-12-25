@@ -825,7 +825,7 @@ public sealed class AppDetailViewModel : ObservableObject, IDisposable
         var extra = IsImported
             ? L.T("这是本机导入的目录，只会从面板移除登记，不会删除你的文件。")
             : IsTool
-                ? L.T("这会从面板卸载该工具并删除桌面快捷方式；若程序装在系统默认位置，程序文件会保留。")
+                ? L.T("这会卸载该工具，并删除桌面快捷方式与系统「卸载或更改程序」中的条目。")
                 : L.T("这会删除面板安装的运行时目录；若它是默认版本，剩余版本会自动接任并同步系统 PATH。");
         var answer = MessageBox.Show(
             L.T($"确定要卸载 {DisplayName} 吗？\n\n{extra}"),

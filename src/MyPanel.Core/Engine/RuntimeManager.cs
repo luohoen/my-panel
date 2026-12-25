@@ -346,6 +346,22 @@ public sealed partial class RuntimeManager
             try { DesktopShortcuts.Remove(instance); }
             catch (Exception ex) { PanelLog.Warn($"Failed to remove desktop shortcut for {instance.DisplayName}: {ex.Message}"); }
         }
+        // 同步清理 Windows「卸载或更改程序」里的条目；更新删旧版本时 removeShortcut=false，
+        // 不清理注册表（新旧版本共用同一个卸载条目）。
+        var cleanedUninstallEntries = 0;
+        if (removeShortcut && !instance.Imported)
+        {
+            try
+            {
+                var entries = WindowsUninstallEntries.ByIds(instance.UninstallKeys)
+                    .Concat(WindowsUninstallEntries.FindMatching(instance.InstallPath, instance.ExecutablePath));
+                cleanedUninstallEntries = WindowsUninstallEntries.Cleanup(entries);
+            }
+            catch (Exception ex)
+            {
+                PanelLog.Warn($"Failed to clean Windows uninstall entry for {instance.DisplayName}: {ex.Message}");
+            }
+        }
         // 关键：先记下这个版本写进过 PATH 的所有目录，再做删除
         var installInPanel = instance.InstallPath.StartsWith(
             _paths.RuntimesDir.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase);
@@ -409,13 +425,15 @@ public sealed partial class RuntimeManager
 
         _save();
         Changed?.Invoke();
+        var externalKept = !installInPanel && Directory.Exists(instance.InstallPath);
         var message = instance.Imported
             ? $"已从面板移除 {instance.DisplayName}（本机目录保留）"
             : deleteError is not null
                 ? $"已卸载 {instance.DisplayName}，但目录删除失败（可能被进程占用）：{deleteError}"
-                : !installInPanel
+                : externalKept
                     ? $"已卸载 {instance.DisplayName}（程序目录保留在 {instance.InstallPath}）"
-                    : $"已卸载并删除 {instance.DisplayName} 的运行时目录";
+                    : $"已卸载并删除 {instance.DisplayName} 的程序目录";
+        if (cleanedUninstallEntries > 0) message += "，并已清理系统卸载列表";
         return new UninstallResult(deleteError is null, message);
     }
 
@@ -710,6 +728,8 @@ public sealed partial class RuntimeManager
         // 覆盖安装同一版本时，即使旧版本目录里有正在运行的进程，也不会把原目录改到一半。
         var staging = Path.Combine(_paths.TempDir, $"{kind}-{PanelPaths.Sanitize(version)}-stage-{Guid.NewGuid():N}");
         var targetDir = _paths.RuntimeDir(kind, version);
+        // 安装前采集控制面板卸载列表，安装后差分即可精准知道本次写入了哪些 Uninstall 键
+        var uninstallBefore = WindowsUninstallEntries.Snapshot();
         string? externalRoot = null;
         try
         {
@@ -842,12 +862,18 @@ public sealed partial class RuntimeManager
                     { Message = $"已准备数据目录：{dataDir}", Percent = 98 });
             }
 
+            var uninstallKeys = WindowsUninstallEntries
+                .Diff(uninstallBefore, WindowsUninstallEntries.Snapshot())
+                .Select(x => x.Id).ToList();
+            if (uninstallKeys.Count > 0)
+                PanelLog.Info($"Recorded {uninstallKeys.Count} Windows uninstall key(s) for {descriptor.Name} {version}");
             var instance = new RuntimeInstance
             {
                 Kind = kind,
                 Version = version,
                 InstallPath = externalRoot ?? targetDir,
                 ExecutablePath = exe,
+                UninstallKeys = uninstallKeys,
                 Imported = false
             };
 
@@ -1545,7 +1571,7 @@ SQLCOLLATION="SQL_Latin1_General_CP1_CI_AS"
         return port;
     }
 
-    private enum InstallerKind { Unknown, Inno, Nsis }
+    internal enum InstallerKind { Unknown, Inno, Nsis }
 
     /// <summary>
     /// 编辑器 / Agent 工具的官方安装包（NSIS / Inno Setup）：
@@ -1621,7 +1647,7 @@ SQLCOLLATION="SQL_Latin1_General_CP1_CI_AS"
     }
 
     /// <summary>通过安装包内嵌的特征字符串判断安装器类型（Inno Setup / NSIS）。</summary>
-    private static InstallerKind DetectInstallerKind(string path)
+    internal static InstallerKind DetectInstallerKind(string path)
     {
         try
         {

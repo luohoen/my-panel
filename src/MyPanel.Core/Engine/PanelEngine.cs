@@ -22,6 +22,8 @@ public sealed class PanelEngine
 
     /// <summary>上次同步「软件内自更新」版本的时间戳（避免每 2 秒轮询都去读所有工具 exe 的版本信息）。</summary>
     private long _lastVersionSync;
+    /// <summary>启动时清理一次旧版卸载遗留的控制面板条目。</summary>
+    private bool _staleUninstallChecked;
 
     public PanelPaths Paths { get; }
     public PanelConfig Config { get; }
@@ -153,6 +155,12 @@ public sealed class PanelEngine
 
     public async Task RefreshAsync(CancellationToken ct = default)
     {
+        if (!_staleUninstallChecked)
+        {
+            _staleUninstallChecked = true;
+            try { WindowsUninstallEntries.CleanupStaleUnder(Paths.RuntimesDir); }
+            catch (Exception ex) { PanelLog.Warn($"Failed to clean stale uninstall entries: {ex.Message}"); }
+        }
         // 编辑器 / Agent 工具可能在自己的软件里完成了更新：定期读取 exe 文件版本同步回面板
         if (Environment.TickCount64 - _lastVersionSync >= 10000)
         {
