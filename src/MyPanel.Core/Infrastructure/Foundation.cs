@@ -458,6 +458,10 @@ public sealed class PanelLog
         catch { /* ignore */ }
     }
 
+    /// <summary>
+    /// 读取日志文件末尾的若干行。只从文件尾部按块回读，不再把整个文件读进内存：
+    /// nginx 访问日志这类文件可能有几十 MB，日志页每 2 秒刷新一次，整读会明显卡顿。
+    /// </summary>
     public static string Tail(string filePath, int maxLines = 300)
     {
         try
@@ -466,34 +470,56 @@ public sealed class PanelLog
             long skip;
             lock (Gate) ClearedOffsets.TryGetValue(filePath, out skip);
             using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            if (skip > fs.Length) skip = 0;
-            string all;
-            if (skip <= 0)
+            var length = fs.Length;
+            if (skip < 0 || skip > length) skip = 0;   // 文件被替换或截短过，清除标记失效
+            if (skip >= length) return "";             // 清空后还没有新内容
+
+            var want = Math.Max(1, maxLines);
+            var available = length - skip;
+            long window = Math.Min(available, 64 * 1024);
+            byte[] buffer;
+            long windowStart;
+            int read, newlines;
+            while (true)
             {
-                using var reader = new StreamReader(fs, Encoding.UTF8);
-                all = reader.ReadToEnd();
-            }
-            else
-            {
-                var bytes = new byte[fs.Length];
-                var read = 0;
-                while (read < bytes.Length)
+                // 从 64 KB 起步向文件头部扩大窗口，凑够 maxLines 行（再多一行用于定位整行起点）就停
+                windowStart = length - window;
+                buffer = new byte[window];
+                fs.Seek(windowStart, SeekOrigin.Begin);
+                read = 0;
+                while (read < buffer.Length)
                 {
-                    var n = fs.Read(bytes, read, bytes.Length - read);
+                    var n = fs.Read(buffer, read, buffer.Length - read);
                     if (n <= 0) break;
                     read += n;
                 }
-                var start = (int)Math.Min(skip, read);
-                // 偏移落在行中间时，从下一行开始显示
-                if (start > 0 && start < read && bytes[start - 1] != (byte)'\n' && bytes[start - 1] != (byte)'\r')
-                {
-                    var next = Array.IndexOf(bytes, (byte)'\n', start);
-                    start = next < 0 ? read : next + 1;
-                }
-                all = Encoding.UTF8.GetString(bytes, start, read - start);
+                newlines = 0;
+                for (var i = 0; i < read; i++) if (buffer[i] == (byte)'\n') newlines++;
+                if (newlines > want || windowStart <= skip || window >= available) break;
+                window = Math.Min(available, window * 4);
             }
-            var lines = all.Replace("\r\n", "\n").Split('\n');
-            return string.Join(Environment.NewLine, lines.Skip(Math.Max(0, lines.Length - maxLines)));
+
+            var start = 0;
+            if (windowStart > skip)
+            {
+                // 窗口不是从可见起点开始：第一条多半是半行，从下一个换行之后算起
+                var firstLf = Array.IndexOf(buffer, (byte)'\n', 0, read);
+                start = firstLf < 0 ? read : firstLf + 1;
+            }
+            // 清除偏移落在行中间时，从下一整行开始显示（与旧版行为一致）
+            var visible = (int)Math.Clamp(skip - windowStart, 0, read);
+            if (visible > 0 && visible < read && buffer[visible - 1] != (byte)'\n' && buffer[visible - 1] != (byte)'\r')
+            {
+                var next = Array.IndexOf(buffer, (byte)'\n', visible, read - visible);
+                visible = next < 0 ? read : next + 1;
+            }
+            if (visible > start) start = visible;
+
+            var all = Encoding.UTF8.GetString(buffer, start, read - start)
+                .TrimStart('\uFEFF').Replace("\r\n", "\n").TrimEnd('\n');
+            if (all.Length == 0) return "";
+            var lines = all.Split('\n');
+            return string.Join(Environment.NewLine, lines.Skip(Math.Max(0, lines.Length - want)));
         }
         catch (Exception ex) { return $"Failed to read log: {ex.Message}"; }
     }

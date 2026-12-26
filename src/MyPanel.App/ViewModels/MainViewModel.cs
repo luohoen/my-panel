@@ -313,8 +313,14 @@ public sealed class MainViewModel : ObservableObject
             "Settings" => Settings,
             _ => Overview
         };
-        if (page == "Logs") Logs.RefreshSources();
-        if (page == "Tools") Tools.RefreshSelectedLatest();
+        // 后台轮询只刷新当前显示的页面，切页时在这里补一次刷新，保证进来看到的就是最新状态
+        switch (page)
+        {
+            case "Sites": Sites.Refresh(); break;
+            case "Runtimes": Runtimes.Refresh(); break;
+            case "Tools": Tools.Refresh(); Tools.RefreshSelectedLatest(); break;
+            case "Logs": Logs.RefreshSources(); break;
+        }
     }
 
     public void ReportError(Exception ex) =>
@@ -335,11 +341,15 @@ public sealed class MainViewModel : ObservableObject
         try
         {
             await Engine.RefreshAsync();
+            // 总览常驻；其余页面只刷新当前可见的那一页：隐藏页不再每 2 秒重建列表 / 读日志文件
             Overview.Refresh();
-            Sites.Refresh();
-            Runtimes.Refresh();
-            Tools.Refresh();
-            Logs.Refresh();
+            switch (CurrentPage)
+            {
+                case "Sites": Sites.Refresh(); break;
+                case "Runtimes": Runtimes.Refresh(); break;
+                case "Tools": Tools.Refresh(); break;
+                case "Logs": Logs.Refresh(); break;
+            }
             SyncRunState();
         }
         catch (Exception ex) { ReportError(L.T(ex.Message)); }

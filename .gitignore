@@ -1,0 +1,9 @@
+bin/
+obj/
+.vs/
+.workbuddy/
+*.user
+*.suo
+*.cache
+.payload/
+src/MyPanel.Setup/payload.zip

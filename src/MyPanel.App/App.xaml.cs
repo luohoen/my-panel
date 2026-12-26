@@ -18,12 +18,31 @@ public partial class App : Application
     /// <summary>本地执行服务桥：供 MCP / CLI 调用唯一引擎实例，截图模式不启动。</summary>
     private static AgentBridge? _agentBridge;
 
-    // 单实例：面板常驻托盘，重复双击 exe 时不再起第二个进程，而是把已有窗口唤到前台
-    private const string InstanceMutexName = @"Local\MyPanel.SingleInstance";
-    private const string ShowEventName = @"Local\MyPanel.ShowWindow";
+    // 单实例：面板常驻托盘，重复双击 exe 时不再起第二个进程，而是把已有窗口唤到前台。
+    // 锁和唤醒事件按数据目录区分：同一台机器上并存的安装版 / 绿色版各自管理自己的数据目录，
+    // 不会再出现「第二个面板刚启动就被第一个实例接管、自己的数据目录根本打不开」的情况。
+    private static readonly string DataRootScope = ComputeDataRootScope();
+    private static readonly string InstanceMutexName = @"Local\MyPanel.SingleInstance." + DataRootScope;
+    private static readonly string ShowEventName = @"Local\MyPanel.ShowWindow." + DataRootScope;
 
     private static Mutex? _instanceMutex;
     private static EventWaitHandle? _showEvent;
+
+    /// <summary>数据目录的稳定短哈希（FNV-1a 64），只用来给单实例锁与唤醒事件加作用域后缀。</summary>
+    private static string ComputeDataRootScope()
+    {
+        string root;
+        try { root = PanelPaths.Discover().Root; }
+        catch { root = PanelPaths.DefaultRoot; }
+        var normalized = root.TrimEnd('\\', '/').ToLowerInvariant();
+        ulong hash = 14695981039346656037UL;
+        foreach (var ch in normalized)
+        {
+            hash ^= ch;
+            hash *= 1099511628211UL;
+        }
+        return hash.ToString("x16");
+    }
 
     /// <summary>兜底：连 WindowCorners.Apply 都没调用的窗口，也在 Loaded 时补上图标。</summary>
     private static void EnsureWindowIcons()
